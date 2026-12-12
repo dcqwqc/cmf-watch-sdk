@@ -45,8 +45,8 @@ including a photo streamed into `bitmap-stream`. Everything below is what this m
 5. **Firmware and apps** (from the fork root):
 
    ```powershell
-   cargo build --release -p wp2-stub -p wp3-stub -p wp2-loader
-   # llvm-objcopy + wp2apps pack/firmware as scripts/build-fw does -> target/app-wp2.bin and
+   cd fw; cargo build --release -p fmc-wp2-stub -p fmc-wp3-stub -p wp2-loader; cd ..
+   # llvm-objcopy + wp2apps pack/build as scripts/build-fw does -> target/app-wp2.bin and
    # target/loader.wp2app (prebuilt copies: <workspace>/.work/artifacts/firmware/)
    bash scripts/build-app bitmap-gallery 1
    ```

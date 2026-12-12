@@ -207,7 +207,7 @@ class WatchFaceGuardTest(unittest.TestCase):
 
 
 WP3_STUB = paths.ROOT / "target/wp3-stub.bin"
-WP3_ELF = paths.ROOT / "fw/target/thumbv7em-none-eabi/release/wp3-stub"
+WP3_ELF = paths.ROOT / "fw/target/thumbv7em-none-eabi/release/fmc-wp3-stub"
 WP3_APP = paths.ROOT / "target/app-wp3.bin"
 
 
@@ -226,7 +226,7 @@ def wp3_preview(run: Path) -> tuple[Path, Path]:
 @skipUnless(harness.E2E and WP3_APP.is_file() and shutil.which("gdb"),
             "set WP2_E2E=1, gdb on PATH and build target/app-wp3.bin (scripts/build-fw)")
 class Wp3WatchFaceGuardTest(unittest.TestCase):
-    """Watch 3 Pro (fw/wp3-stub): no face is known to fault 1.0.1.77 (the DataPulse port renders), so the debugger
+    """Watch 3 Pro (firmwares/fmc/wp3-stub): no face is known to fault 1.0.1.77 (the DataPulse port renders), so the debugger
     models one and walks every hook (tests/e2e/wp3_badface.gdb)."""
 
     def test_every_hook(self):
@@ -236,7 +236,7 @@ class Wp3WatchFaceGuardTest(unittest.TestCase):
         app, rom = wp3_preview(run)
         stub = WP3_STUB.read_bytes()
         udf = 0x102BD280 + stub.index(b"\x00\xde")
-        loaded, survived = (harness.symbol(WP3_ELF, f"wp3_stub::{name}") & ~1 for name in ("loaded", "survived"))
+        loaded, survived = (harness.symbol(WP3_ELF, f"fmc_wp3_stub::{name}") & ~1 for name in ("loaded", "survived"))
         port = harness.free_port()
         out = run / "emu"
         emu = subprocess.Popen(["uv", "run", "--locked", "cmf-watch-utils", "emu", "run", "--profile", "wp3-stock",

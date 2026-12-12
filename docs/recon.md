@@ -849,7 +849,7 @@ Not covered:
 ### Watch 3 Pro (jx402_08 1.0.1.77)
 
 Re-derived from the stock app.bin (sha256 `815a21fc…`, as cmf-watch-utils `wp3-stock`) by matching the WP2 functions
-and their log strings; the code is the same shape with other addresses. `fw/wp3-stub` (header `WP3S`, version 1,
+and their log strings; the code is the same shape with other addresses. `firmwares/fmc/wp3-stub` (header `WP3S`, version 1,
 five hooks) holds only the guard, appended at the end of app.bin (`0x102BD280`); `wp2apps firmware --model wp3`
 patches the sites above and fixes ACTH, `wp2apps ota-image --model wp3` (`make fw-ota-wp3`) puts it into the stock
 image. The stock data and the calls are in wp2-core `wfguard.rs` (`WP3`).
@@ -1048,14 +1048,15 @@ either stub, neither for a reason in the firmware patch:
 Not covered: hardware, real health and weather data, an upload of such a face, the A8 and VG-Lite stops above, colour
 parity with the 3 Pro, the calorie digits with data (host-tested only).
 
-## About page label (`<version>-fmc`)
+## About page label (`<version>-<firmware>`)
 
 Purpose: custom firmware is easy to tell apart on the watch itself. Settings > About shows `1.0.0.73-fmc` /
 `1.0.1.77-fmc`, while every machine-readable version stays stock: `AT GETVERSION`, the BLE version replies and the
 OTA version code (`ota.xml`, not in app.bin), so the phone apps and the update path see a stock version.
-`wp2apps firmware` adds it by default (`--no-fmc-label` keeps the stock page; `--motor-only` never has it).
+`wp2apps firmware` adds it by default (`--label NAME` for another firmware, `--no-label` keeps the stock page;
+`--motor-only` never has it). `wp2apps build` labels a firmware with its folder name (docs/firmwares.md).
 
-`wp2apps/fmclabel.py` finds the sites by signature, each step refusing unless it finds exactly one match, so it
+`wp2apps/aboutlabel.py` finds the sites by signature, each step refusing unless it finds exactly one match, so it
 carries to later stock releases (the addresses below are for these two builds only):
 
 | Step | WP2 1.0.0.73 | Watch 3 Pro 1.0.1.77 |
@@ -1066,7 +1067,7 @@ carries to later stock releases (the addresses below are for these two builds on
 | near the proc: `add r1,sp,#B; movs r0,#0x11; bl get_info`, then `add.w rD,sp,#(B+F)` | `0x100BFCB8`, `add.w r1,sp,#0x4B` at `0x100BFF60` | `0x100B2BFC`, `add.w r3,sp,#0xD1` at `0x100B2E00` |
 | format pool word (only when rD = r3, after `ldr r2,=fmt`) | none (r1 goes straight to the label) | `0xB2F38`, `"%s\n(%s %s)"` |
 
-Patch (`firmware.add_fmc_label`, appended after the stub, then the ACTH is fixed): with a format word, the word points
+Patch (`firmware.add_label`, appended after the stub, then the ACTH is fixed): with a format word, the word points
 at an appended `"%s-fmc\n(%s %s)"` (data only; `snprintf(.., 0x80, ..)` has room). Otherwise the page's `add.w`
 becomes `bl thunk`, thunk `ldr rD,[pc,#0]; bx lr; .word "<version>-fmc"` (the page called the info getter just
 before, so its lr is saved). The info pool word is never patched: it feeds `AT GETVERSION` too (tried in the

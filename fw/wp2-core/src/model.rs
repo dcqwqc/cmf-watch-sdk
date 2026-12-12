@@ -763,7 +763,7 @@ pub const WP2: Model = Model {
 /// Watch 3 Pro, jx402_08 1.0.1.77 (PLAN.md section 1; H and M rows only).
 pub const WP3: Model = Model {
     name: "wp3",
-    // plan: StubVersion reply byte 6 (fw/wp3-stub ble.rs)
+    // plan: StubVersion reply byte 6 (firmwares/fmc/wp3-stub ble.rs)
     model_id: 2,
     // source: upstream firmware.py WP3_STOCK_SHA256_PREFIX, WP3_STUB_OFFSET
     stock_sha256_prefix: "815a21fc80aa3941",

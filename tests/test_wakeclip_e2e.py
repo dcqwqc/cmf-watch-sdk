@@ -14,7 +14,7 @@ from tests.e2e import harness
 from tests import test_back_e2e  # not its classes: unittest would run them here
 from tests.test_wp3faces_e2e import APP, FACES, TYPES, boot_face
 
-STUB_ELF = harness.paths.ROOT / "fw/target/thumbv7em-none-eabi/release/wp2-stub"
+STUB_ELF = harness.paths.ROOT / "fw/target/thumbv7em-none-eabi/release/fmc-wp2-stub"
 WAKES = harness.STUB_RAM + 0xBF0  # StubRam::wakes
 # lv_timer_t +0xC: the widget; the widget record +0x18: the 0x5C payload's byte +0x14, +0x24: the State
 FRAME, CLIP = 0xC, 0xD  # State, repr(C)

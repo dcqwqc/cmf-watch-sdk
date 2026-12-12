@@ -1,14 +1,14 @@
 [package]
-name = "wp3-stub"
+name = "fmc-wp3-stub"
 description = "Stub appended to the Watch 3 Pro stock app.bin: the boot watch face guard, an Apps entry in the app list and the stub view"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 
 [dependencies]
-wp2-core = { path = "../wp2-core" }
+wp2-core = { path = "../../../fw/wp2-core" }
 
 [[bin]]
-name = "wp3-stub"
+name = "fmc-wp3-stub"
 test = false
 bench = false

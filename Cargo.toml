@@ -1,0 +1,21 @@
+# The watch firmware's Rust workspace: the core in fw/ (wp2-core, the stub's hooks, the loader), each firmware's
+# own crates in firmwares/<name>/. Build from fw/: fw/.cargo/config.toml sets the target, the link script and
+# fw/target. The SDK (sdk/) and the simulator (sim/) are workspaces of their own.
+[workspace]
+resolver = "3"
+members = ["fw/wp2-core", "fw/wp2-stub", "fw/wp2-loader", "firmwares/*/wp2-stub", "firmwares/*/wp3-stub"]
+exclude = ["sdk", "sim", "tests/probes/storage"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

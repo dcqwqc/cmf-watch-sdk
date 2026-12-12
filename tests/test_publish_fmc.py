@@ -65,7 +65,7 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(fmc.tag_of(rec, "wp3"), "wp3-stub-v3")
         self.assertEqual(fmc.tag_of({"kind": "loader", "version": "2026-11-29-abc1234"}, "wp3"),
                          "wp3-loader-2026-11-29-abc1234")
-        self.assertEqual(fmc.PATHS["wp3"]["patched"][0], "fw/wp3-stub")
+        self.assertEqual(fmc.PATHS["wp3"]["patched"][0], "firmwares/fmc/wp3-stub")
 
 
 if __name__ == "__main__":

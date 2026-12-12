@@ -1,0 +1,14 @@
+[package]
+name = "fmc-wp2-stub"
+description = "FMC firmware's stub for the Watch Pro 2: every hook of fw/wp2-stub as is"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+wp2-stub = { path = "../../../fw/wp2-stub" }
+
+[[bin]]
+name = "fmc-wp2-stub"
+test = false
+bench = false

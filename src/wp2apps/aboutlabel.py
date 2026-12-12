@@ -1,4 +1,5 @@
-"""Finds where the stock About page shows the firmware version, for the "<version>-fmc" label (docs/recon.md).
+"""Finds where the stock About page shows the firmware version, for the "<version>-<firmware>" label, e.g.
+"1.0.0.73-fmc" (docs/recon.md).
 
 Every site comes from byte signatures, not from a table of addresses, so the label carries to later stock releases;
 each step refuses unless it finds exactly one match. Load base 0x10000000, file offset = address - base.
@@ -19,7 +20,6 @@ import re
 import struct
 
 BASE = 0x10000000
-SUFFIX = "-fmc"
 MAX_LABEL = 19  # a sanity bound: real versions are 8 chars; the page copies the text (WP2) or formats it into 0x80 bytes (WP3)
 ABOUT_VIEW = b"about_view"
 
@@ -43,16 +43,15 @@ class Sites:
     fmt_pool_off: int | None  # WP3 shape: file offset of the page's format pool word
     fmt: bytes | None
 
-    @property
-    def label(self) -> str:
-        return fmc_label(self.version)
 
-
-def fmc_label(version: str) -> str:
-    label = version + SUFFIX
-    if len(label) > MAX_LABEL:
-        raise LocateError(f"label {label!r} is {len(label)} chars; the limit is {MAX_LABEL}")
-    return label
+def label(version: str, name: str) -> str:
+    """The About text of firmware `name`: "<version>-<name>"."""
+    if not re.fullmatch(r"[a-z0-9]+", name):
+        raise ValueError(f"firmware name {name!r}: lowercase letters and digits only")
+    text = f"{version}-{name}"
+    if len(text) > MAX_LABEL:
+        raise LocateError(f"label {text!r} is {len(text)} chars; the limit is {MAX_LABEL}")
+    return text
 
 
 def _h(app: bytes, at: int) -> int:
@@ -184,7 +183,6 @@ def find_fmt_word(app: bytes, page_add: int, page_rd: int) -> tuple[int | None, 
 
 def locate(app: bytes) -> Sites:
     version, version_off, refs = find_version(app)
-    fmc_label(version)
     info_pool, field = find_info_site(app, refs)
     rec, proc = find_view(app)
     call, info_id, add, rd = find_page_site(app, proc, field)

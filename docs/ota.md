@@ -5,7 +5,7 @@
 partitions (`res`, `fonts`, `res_e`, `sdfs_k`, AGPS trailer) are stock. `make fw-motor` uses the same builder for
 the motor-only image.
 
-The patched `app.bin` also labels Settings > About as `<version>-fmc` (`wp2apps firmware --no-fmc-label` leaves it
+The patched `app.bin` also labels Settings > About as `<version>-fmc` (`wp2apps firmware --no-label` leaves it
 out), so custom firmware is easy to identify on the watch itself. Every machine-readable version stays stock:
 `AT GETVERSION`, the BLE version replies and the OTA `version_code` (docs/recon.md "About page label").
 
@@ -28,7 +28,7 @@ out), so custom firmware is easy to identify on the watch itself. Every machine-
 ## Watch 3 Pro (1.0.1.77)
 
 `make fw-ota-wp3` builds `target/fw-wp3.bin`: the stock `1.0.1.77` image with only the watch face guard
-(`fw/wp3-stub`, docs/recon.md "Watch face boot guard"). No loader, no apps. It needs
+(`firmwares/fmc/wp3-stub`, docs/recon.md "Watch face boot guard"). No loader, no apps. It needs
 `dumps/binaries/firmware/JX402_w3pro_V1.0.1.77.bin` in cmf-watch-utils; the commit the release workflow pins has
 none, so `scripts/build-fw` leaves the model out there and FMC gets no 3 Pro firmware. Never installed on a watch,
 and the emulator cannot install it either: flash only with the owner's approval.
@@ -82,6 +82,6 @@ version such as `1.0.1.77-wp3.0`, stub 0); their ids go in the repository variab
 `FMC_LIVE_LOADER_WP3`, and without them a `wp3` draft is refused. The Watch 3 Pro image comes from the
 cmf-watch-utils commit that added it (the pinned one predates it). Watch 3 Pro tags carry a `wp3-` prefix
 (`wp3-stub-v<N>`, `wp3-loader-<date>-<sha7>`); Watch Pro 2 tags are unchanged. Release notes are generated from the commits since
-the live tag of the same model (`fw/wp3-stub` for the Watch 3 Pro firmware); the first Watch 3 Pro release has no such
+the live tag of the same model (`firmwares/fmc/wp3-stub` for the Watch 3 Pro firmware); the first Watch 3 Pro release has no such
 tag, so it needs the `notes` input. Both models' builds carry the
 `-fmc` About-page label.

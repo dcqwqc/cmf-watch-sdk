@@ -7,6 +7,20 @@ name = "cmf-wp2-app"
 version = "0.1.0"
 
 [[package]]
+name = "fmc-wp2-stub"
+version = "0.1.0"
+dependencies = [
+ "wp2-stub",
+]
+
+[[package]]
+name = "fmc-wp3-stub"
+version = "0.1.0"
+dependencies = [
+ "wp2-core",
+]
+
+[[package]]
 name = "wp2-core"
 version = "0.1.0"
 dependencies = [
@@ -22,13 +36,6 @@ dependencies = [
 
 [[package]]
 name = "wp2-stub"
-version = "0.1.0"
-dependencies = [
- "wp2-core",
-]
-
-[[package]]
-name = "wp3-stub"
 version = "0.1.0"
 dependencies = [
  "wp2-core",

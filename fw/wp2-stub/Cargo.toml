@@ -1,6 +1,6 @@
 [package]
 name = "wp2-stub"
-description = "Stub appended to the stock app.bin: boot hook and view 0xF0"
+description = "The WP2 stub's hooks, for the firmwares' stub binaries (firmwares/<name>/wp2-stub)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -8,7 +8,6 @@ version.workspace = true
 [dependencies]
 wp2-core = { path = "../wp2-core" }
 
-[[bin]]
-name = "wp2-stub"
+[lib]
 test = false
 bench = false

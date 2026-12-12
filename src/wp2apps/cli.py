@@ -11,7 +11,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, channel, firmware, h4, icon, install, link, package, paths
+from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths
 
 
 def cmd_pack(args):
@@ -54,13 +54,18 @@ def cmd_firmware(args):
         if not stub or args.motor_only or args.motor != 1000:
             raise ValueError("--model wp3 takes only --stub (target/wp3-stub.bin)")
         with args.output.open("xb") as out:
-            out.write(firmware.patch_wp3(paths.stock_app_wp3(), stub, label=not args.no_fmc_label))
+            out.write(firmware.patch_wp3(paths.stock_app_wp3(), stub, label=None if args.no_label else args.label))
         return
     motor = None if args.motor == 1000 else args.motor
     data = firmware.patch(paths.stock_app(), stub, motor=motor, reserve=not args.motor_only, weak=None if args.motor_only else args.weak or None,
-                          label=not (args.no_fmc_label or args.motor_only))
+                          label=None if args.no_label or args.motor_only else args.label)
     with args.output.open("xb") as out:
         out.write(data)
+
+
+def cmd_build(args):
+    for path in build.build(args.folder, ota=args.ota, version_code=args.version_code):
+        print(path)
 
 
 def cmd_ota_image(args):
@@ -365,18 +370,26 @@ def parser():
     fw = commands.add_parser("firmware", help="Patch the stock app.bin (heap reservation, stub, motor strength, weak vibration level)")
     fw.add_argument("--stub", type=Path)
     fw.add_argument("--model", choices=("wp2", "wp3"), default="wp2",
-                    help="wp3: Watch 3 Pro 1.0.1.77, only the boot watch face guard stub (fw/wp3-stub)")
+                    help="wp3: Watch 3 Pro 1.0.1.77, only the boot watch face guard stub (firmwares/fmc/wp3-stub)")
     fw.add_argument("--motor", type=int, default=1000, metavar="PERMILLE",
                     help="stock vibrations at this share of their strength (default 1000: stock)")
     fw.add_argument("--weak", type=int, default=350, metavar="PERMILLE",
                     help="a fourth vibration level in Settings at this share (default 350; 0: none)")
     fw.add_argument("--motor-only", action="store_true",
                     help="only the motor patch: no heap reservation, no stub, no label, stock app.bin size")
-    fw.add_argument("--no-fmc-label", action="store_true",
-                    help="keep the stock About page; by default Settings > About shows '<version>-fmc' "
-                         "(AT GETVERSION and every other version stay stock)")
+    fw.add_argument("--label", default="fmc", metavar="NAME",
+                    help="Settings > About shows '<version>-NAME' (default fmc; AT GETVERSION and every other "
+                         "version stay stock)")
+    fw.add_argument("--no-label", action="store_true", help="keep the stock About page")
     fw.add_argument("--output", type=Path, required=True)
     fw.set_defaults(handler=cmd_firmware)
+    bld = commands.add_parser("build", help="Build a firmware from its folder (firmwares/<name>/firmware.toml, "
+                              "docs/firmwares.md): stub crates, patched app.bin per model")
+    bld.add_argument("folder", type=Path)
+    bld.add_argument("--ota", action="store_true", help="also the full firmware image per model, fw-<model>.bin")
+    bld.add_argument("--version-code", type=lambda v: int(v, 0), metavar="N",
+                     help="with --ota: ota.xml version_code (stock 0x10000)")
+    bld.set_defaults(handler=cmd_build)
     ota = commands.add_parser("ota-image", help="Full stock firmware image carrying a patched app.bin")
     ota.add_argument("--app", type=Path, required=True)
     ota.add_argument("--model", choices=("wp2", "wp3"), default="wp2", help="wp3: Watch 3 Pro 1.0.1.77")

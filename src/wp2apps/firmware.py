@@ -4,7 +4,7 @@ import re
 import struct
 import zlib
 
-from . import fmclabel
+from . import aboutlabel
 
 STOCK_SHA256_PREFIX = "30e7978c39d8fb79"
 STUB_OFFSET = 0x25A080
@@ -76,13 +76,13 @@ STOCK_BLE_READ = 0x100CC284
 # Watch 3 Pro jx402_08 1.0.1.77 (wp2-core wfguard.rs WP3): the stub goes at the end of app.bin
 WP3_STOCK_SHA256_PREFIX = "815a21fc80aa3941"
 WP3_STUB_OFFSET = 0x2BD280
-# stub and the copied view table (fw/wp3-stub/link.ld); the app partition's real size on WP3 is unmeasured
+# stub and the copied view table (firmwares/fmc/wp3-stub/link.ld); the app partition's real size on WP3 is unmeasured
 WP3_STUB_MAX = 0x5000
 WP3_STUB_HEADER = struct.Struct("<4sI5I")
-# header version 2 (fw/wp3-stub): the guard's hooks, the app list's List and Grid update handlers, the view proc
+# header version 2 (firmwares/fmc/wp3-stub): the guard's hooks, the app list's List and Grid update handlers, the view proc
 # and the view name of the stub's view WP3_VIEW_ID
 WP3_STUB_HEADER_V2 = struct.Struct("<4sI9I")
-# version 3 adds the boot hook (StubRam) and the install channel's hook (fw/wp3-stub ble.rs)
+# version 3 adds the boot hook (StubRam) and the install channel's hook (firmwares/fmc/wp3-stub ble.rs)
 WP3_STUB_HEADER_V3 = struct.Struct("<4sI11I")
 WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3}
 # ResFbHeap size in three literal slots (model.rs heap_literals); the stub's StubRam takes its top 4 KiB
@@ -279,9 +279,9 @@ def _swap_hook(out: bytearray, at: int, target: int) -> int:
 
 
 def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, reserve: bool = True,
-          weak: int | None = None, label: bool = False, _verify: bool = True) -> bytes:
+          weak: int | None = None, label: str | None = None, _verify: bool = True) -> bytes:
     """motor: stock vibrations at this many permille of their strength; reserve: the loader's heap reservation;
-    weak: a fourth vibration level at this many permille; label: "<version>-fmc" on the About page (add_fmc_label)."""
+    weak: a fourth vibration level at this many permille; label: the firmware's name, "<version>-<label>" on the About page (add_label)."""
     if _verify and not hashlib.sha256(app).hexdigest().startswith(STOCK_SHA256_PREFIX):
         raise ValueError("not the stock JX402 1.0.0.73 app.bin (sha256 mismatch)")
     if stub is not None and not reserve:
@@ -302,7 +302,7 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
         add_stub(out, stub)
     out += bytes(-len(out) % 4)
     if label:
-        add_fmc_label(out, app)
+        add_label(out, app, label)
     # stock size stops before the appended ksdfs tail; appended code must be covered
     fix_acth(out, None if stub is not None or label else size)
     check_acth(out)
@@ -390,15 +390,15 @@ def _check_proc_types(app: bytearray, stub: bytes, table: int) -> None:
             raise ValueError("bad stub type table: handler outside the stub")
 
 
-def patch_wp3(app: bytes, stub: bytes, *, label: bool = False) -> bytes:
-    """Watch 3 Pro: appends fw/wp3-stub and points the GUARD_WP3 calls at it; a version 2 stub also gets the
-    WP3_APPLIST slots and a view-table record for WP3_VIEW_ID (add_stub_wp3). label: add_fmc_label after the stub."""
+def patch_wp3(app: bytes, stub: bytes, *, label: str | None = None) -> bytes:
+    """Watch 3 Pro: appends firmwares/fmc/wp3-stub and points the GUARD_WP3 calls at it; a version 2 stub also gets the
+    WP3_APPLIST slots and a view-table record for WP3_VIEW_ID (add_stub_wp3). label: add_label after the stub."""
     if not hashlib.sha256(app).hexdigest().startswith(WP3_STOCK_SHA256_PREFIX):
         raise ValueError("not the stock jx402_08 1.0.1.77 app.bin (sha256 mismatch)")
     out = bytearray(app)
     add_stub_wp3(out, stub)
     if label:
-        add_fmc_label(out, app)
+        add_label(out, app, label)
     fix_acth(out)
     check_acth(out)
     return bytes(out)
@@ -457,22 +457,22 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
         put(out, WP3_BLE_CALL, thumb_bl(WP3_BLE_CALL, WP3_STOCK_BLE_READ), thumb_bl(WP3_BLE_CALL, ble & ~1))
 
 
-def add_fmc_label(out: bytearray, stock: bytes) -> str:
-    """Settings > About shows "<version>-fmc" (fmclabel, docs/recon.md "About page label"); every machine-readable
+def add_label(out: bytearray, stock: bytes, name: str) -> str:
+    """Settings > About shows "<version>-<name>" (aboutlabel, docs/recon.md "About page label"); every machine-readable
     version (AT GETVERSION, the BLE replies, the OTA version code) stays stock. Sites are located in the `stock`
     image; the new bytes are appended to `out` (4-aligned), so call it after the stub and fix the ACTH after it.
-    WP3 shape: the page's format pool word points at "%s-fmc" + the rest of the stock format (data only). Otherwise
+    WP3 shape: the page's format pool word points at "%s-<name>" + the rest of the stock format (data only). Otherwise
     the page's `add.w rD, sp, #..` becomes `bl thunk`, thunk = `ldr rD, [pc, #0]; bx lr; .word label`: the page
     already called the info getter, so its lr is saved. Returns the label."""
-    sites = fmclabel.locate(stock)
-    label = sites.label
+    sites = aboutlabel.locate(stock)
+    label = aboutlabel.label(sites.version, name)
     out += bytes(-len(out) % 4)
     at = APP_VBASE + len(out)
     if sites.fmt_pool_off is not None:
         word = sites.fmt_pool_off
         old = struct.unpack_from("<I", stock, word)[0]
         put(out, APP_VBASE + word, struct.pack("<I", old), struct.pack("<I", at))
-        out += sites.fmt.replace(b"%s", b"%s" + fmclabel.SUFFIX.encode(), 1) + b"\0"
+        out += sites.fmt.replace(b"%s", f"%s-{name}".encode(), 1) + b"\0"
     else:
         if sites.page_rd > 7:
             raise ValueError(f"About page site uses r{sites.page_rd}; the thunk needs r0..r7")

@@ -1,0 +1,12 @@
+# FMC: the firmware the FMC site ships. Every hook of the core stub, the fourth vibration level,
+# About "<version>-fmc". Built with `scripts/build-fw fmc` (docs/firmwares.md).
+
+# CI, tests and the docs read target/app-wp2.bin; other firmwares build into target/<name>/
+out = "target"
+
+[wp2]
+stub = "fmc-wp2-stub"  # firmwares/fmc/wp2-stub
+weak = 350             # Settings > Vibration: "Weak" at 35 %
+
+[wp3]
+stub = "fmc-wp3-stub"  # firmwares/fmc/wp3-stub: the face guard, an Apps entry and the stub view

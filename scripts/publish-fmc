@@ -42,8 +42,10 @@ SOURCE = {"patched": "https://github.com/cmf-tech-community/cmf-watch-sdk",
 BOARD = {"wp2": "jx402_01_3089c", "wp3": "jx402_08"}  # fmc_frontend ota-image.ts reads it at 0x60
 LOADER_MODEL = {"wp2": 0, "wp3": 2}  # package header byte 0x38 (wp2apps pack --model)
 RECORDS = "/api/collections/firmwares/records"
-PATHS = {"wp2": {"patched": ["fw/wp2-stub", "fw/wp2-core"], "loader": ["fw/wp2-loader", "fw/wp2-core"]},
-         "wp3": {"patched": ["fw/wp3-stub", "fw/wp2-core"], "loader": ["fw/wp2-loader", "fw/wp2-core"]}}
+PATHS = {"wp2": {"patched": ["fw/wp2-stub", "fw/wp2-core", "firmwares/fmc/wp2-stub", "firmwares/fmc/firmware.toml"],
+                 "loader": ["fw/wp2-loader", "fw/wp2-core"]},
+         "wp3": {"patched": ["firmwares/fmc/wp3-stub", "fw/wp2-core", "firmwares/fmc/firmware.toml"],
+                 "loader": ["fw/wp2-loader", "fw/wp2-core"]}}
 
 
 def call(method, path, token="", fields=None, image=None, body=None):

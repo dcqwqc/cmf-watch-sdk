@@ -1,10 +1,10 @@
-"""The "<version>-fmc" About label (wp2apps.fmclabel, firmware.add_fmc_label).
+"""The "<version>-<firmware>" About label (wp2apps.aboutlabel, firmware.add_label).
 
 Synthetic images cover both shapes (WP3: format word, WP2: thunk) and every refusal. The stock checks run only with
 extracted stock app.bin files (never committed), as tests/test_model_stock.py takes them:
 
     WP2_STOCK_APP=/path/wp2-app.bin WP3_STOCK_APP=/path/wp3-app.bin \\
-        uv run --locked python -m unittest tests.test_fmclabel -v
+        uv run --locked python -m unittest tests.test_aboutlabel -v
 """
 
 import json
@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest import mock, skipUnless
 
-from wp2apps import cli, firmware, fmclabel
+from wp2apps import aboutlabel, cli, firmware
 
 BASE = 0x10000000
 MODEL_JSON = Path(__file__).resolve().parent.parent / "fw" / "wp2-core" / "model.json"
@@ -82,21 +82,21 @@ def diff(a, b):
 
 class SyntheticTest(unittest.TestCase):
     def test_locates_wp3_shape(self):
-        s = fmclabel.locate(bytes(synthetic()))
-        self.assertEqual((s.version, s.label, s.version_off), ("1.2.3.45", "1.2.3.45-fmc", VERSION_AT))
+        s = aboutlabel.locate(bytes(synthetic()))
+        self.assertEqual((s.version, s.version_off), ("1.2.3.45", VERSION_AT))
         self.assertEqual((s.info_pool_off, s.field), (INFO_POOL, 0x49))
         self.assertEqual((s.about_rec, s.about_proc), (BASE + REC_AT, BASE + PROC | 1))
         self.assertEqual((s.getter_call, s.info_id, s.page_add, s.page_rd), (BASE + PROC + 4, 0x11, BASE + PROC + 0x40, 3))
         self.assertEqual((s.fmt_pool_off, s.fmt), (FMT_POOL, b"%s\n(%s %s)"))
 
     def test_locates_wp2_shape(self):
-        s = fmclabel.locate(bytes(synthetic(wp3=False, field=0x3F, proc_word=1)))
+        s = aboutlabel.locate(bytes(synthetic(wp3=False, field=0x3F, proc_word=1)))
         self.assertEqual((s.field, s.page_rd, s.fmt_pool_off, s.fmt), (0x3F, 1, None, None))
 
     def test_format_word_patch(self):
         app = synthetic()
         out = bytearray(app)
-        self.assertEqual(firmware.add_fmc_label(out, bytes(app)), "1.2.3.45-fmc")
+        self.assertEqual(firmware.add_label(out, bytes(app), "fmc"), "1.2.3.45-fmc")
         new = struct.unpack_from("<I", out, FMT_POOL)[0]
         self.assertEqual(new, BASE + len(app))
         self.assertEqual(out[len(app):], b"%s-fmc\n(%s %s)\0\0")
@@ -106,10 +106,10 @@ class SyntheticTest(unittest.TestCase):
     def test_thunk_patch(self):
         app = synthetic(wp3=False, field=0x3F)
         out = bytearray(app)
-        firmware.add_fmc_label(out, bytes(app))
+        firmware.add_label(out, bytes(app), "fmc")
         page = PROC + 0x40
         self.assertLessEqual(diff(app, out), set(range(page, page + 4)))
-        thunk = fmclabel.bl_target(bytes(out), BASE + page)
+        thunk = aboutlabel.bl_target(bytes(out), BASE + page)
         self.assertEqual(thunk, BASE + len(app))
         ldr_r1, bx_lr, label = struct.unpack_from("<HHI", out, len(app))
         self.assertEqual((ldr_r1, bx_lr, label), (0x4900, 0x4770, thunk + 8))  # ldr r1, [pc, #0]; bx lr
@@ -119,14 +119,22 @@ class SyntheticTest(unittest.TestCase):
     def test_offset_after_unaligned_end(self):
         app = synthetic()
         out = bytearray(app) + b"\1\2"
-        firmware.add_fmc_label(out, bytes(app))
+        firmware.add_label(out, bytes(app), "fmc")
         self.assertEqual(struct.unpack_from("<I", out, FMT_POOL)[0], BASE + len(app) + 4)
 
+    def test_other_firmware(self):
+        app = synthetic()
+        out = bytearray(app)
+        self.assertEqual(firmware.add_label(out, bytes(app), "cinder"), "1.2.3.45-cinder")
+        self.assertEqual(out[len(app):].rstrip(b"\0"), b"%s-cinder\n(%s %s)")
+
     def test_label_length(self):
-        self.assertEqual(fmclabel.fmc_label("1.0.1.77"), "1.0.1.77-fmc")
-        self.assertEqual(len(fmclabel.fmc_label("123.456.789.123")), 19)
-        with self.assertRaisesRegex(fmclabel.LocateError, "limit"):
-            fmclabel.locate(bytes(synthetic(version=b"123.456.789.1234")))
+        self.assertEqual(aboutlabel.label("1.0.1.77", "fmc"), "1.0.1.77-fmc")
+        self.assertEqual(len(aboutlabel.label("123.456.789.123", "fmc")), 19)
+        with self.assertRaisesRegex(aboutlabel.LocateError, "limit"):
+            aboutlabel.label("123.456.789.1234", "fmc")
+        with self.assertRaisesRegex(ValueError, "lowercase"):
+            aboutlabel.label("1.0.0.73", "Cinder")
 
     def test_refuses_without_unique_matches(self):
         cases = []
@@ -140,22 +148,22 @@ class SyntheticTest(unittest.TestCase):
         app = synthetic(); h(app, PROC + 0x40, 0xF10D, 0x0300 | B + 0x48); cases.append((app, "page site"))
         app = synthetic(); h(app, PROC + 0x60, 0xF10D, 0x0100 | B + 0x49); cases.append((app, "page site"))
         for app, what in cases:
-            with self.subTest(what), self.assertRaisesRegex(fmclabel.LocateError, what):
-                fmclabel.locate(bytes(app))
+            with self.subTest(what), self.assertRaisesRegex(aboutlabel.LocateError, what):
+                aboutlabel.locate(bytes(app))
 
     def test_format_needs_a_single_reference(self):
         app = synthetic()
         struct.pack_into("<I", app, 0x1A00, BASE + FMT_AT)
-        s = fmclabel.locate(bytes(app))
+        s = aboutlabel.locate(bytes(app))
         self.assertIsNone(s.fmt_pool_off)  # then the r3 thunk instead
         out = bytearray(app)
-        firmware.add_fmc_label(out, bytes(app))
+        firmware.add_label(out, bytes(app), "fmc")
         self.assertEqual(struct.unpack_from("<H", out, len(app))[0], 0x4B00)  # ldr r3, [pc, #0]
 
     def test_identical_view_table_copy_counts_once(self):
         app = synthetic()
         app[0x2800:0x2810] = app[REC_AT:REC_AT + 16]
-        self.assertEqual(fmclabel.locate(bytes(app)).about_rec, BASE + REC_AT)
+        self.assertEqual(aboutlabel.locate(bytes(app)).about_rec, BASE + REC_AT)
 
 
 class CliTest(unittest.TestCase):
@@ -168,18 +176,19 @@ class CliTest(unittest.TestCase):
             args.handler(args)
         return calls[0]
 
-    def test_label_on_by_default(self):
-        self.assertTrue(self.run_firmware()[1]["label"])
-        self.assertTrue(self.run_firmware("--model", "wp3")[1]["label"])
+    def test_label_fmc_by_default(self):
+        self.assertEqual(self.run_firmware()[1]["label"], "fmc")
+        self.assertEqual(self.run_firmware("--model", "wp3")[1]["label"], "fmc")
+        self.assertEqual(self.run_firmware("--label", "cinder")[1]["label"], "cinder")
 
     def test_opt_out(self):
-        self.assertFalse(self.run_firmware("--no-fmc-label")[1]["label"])
-        self.assertFalse(self.run_firmware("--model", "wp3", "--no-fmc-label")[1]["label"])
+        self.assertIsNone(self.run_firmware("--no-label")[1]["label"])
+        self.assertIsNone(self.run_firmware("--model", "wp3", "--no-label")[1]["label"])
 
 
 class StockTest(unittest.TestCase):
     def check_stock(self, name, img):
-        s = fmclabel.locate(img)
+        s = aboutlabel.locate(img)
         for k, v in KNOWN[name].items():
             self.assertEqual(getattr(s, k), v, k)
         # cross-check with the model table (fw/wp2-core model.rs): the record is in the stock view table, on a record
@@ -208,28 +217,28 @@ class StockTest(unittest.TestCase):
         stub = b"WP3S" + struct.pack("<12I", 3, 0x102BD29D, 0x102BD2A1, 0x102BD2A9, 0x102BD2B1, 0x102BD2B9,
                                      0x102BD2C1, 0x102BD2C9, 0x102BD2D1, 0x102BD2E0, 0x102BD2E5, 0x102BD2F1) + bytes(0x100)
         plain = firmware.patch_wp3(WP3_STOCK, stub)
-        out = firmware.patch_wp3(WP3_STOCK, stub, label=True)
+        out = firmware.patch_wp3(WP3_STOCK, stub, label="fmc")
         self.check_patch(plain, out, s)
         self.assertEqual(out[len(plain):].rstrip(b"\0"), b"%s-fmc\n(%s %s)")
         self.assertEqual(struct.unpack_from("<I", out, s.fmt_pool_off)[0], BASE + len(plain))
         # a loader build (stub + view table copy) still locates the same sites
-        self.assertEqual(fmclabel.locate(plain), s)
+        self.assertEqual(aboutlabel.locate(plain), s)
 
     @skipUnless(WP2_STOCK, "needs WP2_STOCK_APP")
     def test_wp2(self):
         s = self.check_stock("wp2", WP2_STOCK)
         stub = b"WP2S" + struct.pack("<7I", 1, 0x1025A0A1, 0x1025A0C1, 0x1025A0E1, 0x1025A100, 0, 0) + bytes(0x100)
         plain = firmware.patch(WP2_STOCK, stub)
-        out = firmware.patch(WP2_STOCK, stub, label=True)
+        out = firmware.patch(WP2_STOCK, stub, label="fmc")
         self.check_patch(plain, out, s)
-        thunk = fmclabel.bl_target(out, s.page_add)
+        thunk = aboutlabel.bl_target(out, s.page_add)
         self.assertEqual(thunk, BASE + len(plain))
         self.assertEqual(struct.unpack_from("<HHI", out, len(plain)), (0x4900, 0x4770, thunk + 8))
         self.assertEqual(out[thunk + 8 - BASE:].rstrip(b"\0"), b"1.0.0.73-fmc")
         # the page site is `add.w r1, sp, #0x4b` in stock
         self.assertEqual(WP2_STOCK[s.page_add - BASE:s.page_add - BASE + 4], bytes.fromhex("0df14b01"))
         # without a stub the label still gets covered by the ACTH size
-        firmware.check_acth(firmware.patch(WP2_STOCK, weak=350, label=True))
+        firmware.check_acth(firmware.patch(WP2_STOCK, weak=350, label="fmc"))
 
 
 if __name__ == "__main__":

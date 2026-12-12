@@ -30,12 +30,14 @@ palette unless the owner asks.
 docs/specs/   design documents
 docs/plans/   implementation plans
 docs/recon.md stock app.bin findings for the loader (from plan 1, task 1)
+docs/firmwares.md how firmwares are laid out, built and added
 docs/storage-inspection.md read-only storage/app-catalog service (Storage::open probes for it)
 docs/bitmap-assets.md bitmap assets and phone-to-watch image streaming (wire format, limits, receiver)
 docs/emulator-windows.md Windows emulator setup and the scripts/emu-demo-windows.py driver
 src/wp2apps/  Python CLI: package, inspect and install apps
 sdk/          Rust workspace: cmf-wp2-app crate and example apps
-fw/           Rust workspace: wp2-core (shared no_std logic, host-tested), stub and loader
+fw/           firmware core: wp2-core (shared no_std logic, host-tested), the stub's hooks (lib), loader
+firmwares/    one folder per firmware (fmc, …): firmware.toml and its stub crates (docs/firmwares.md)
 scripts/      emulator and build wrappers
 tests/        unittest suite
 ```
