@@ -81,6 +81,8 @@ mod view {
         woke_at: u32,
         // Some(slot): this view is that app's page next to the face (view 0xF8 + slot, wp2-core cards.rs)
         page: Option<u8>,
+        // started from a row of the stock app list (LAUNCH_BACK): its end goes back there, not to this menu
+        back: bool,
     }
     const ASK_CLOSE: u8 = 1;
     const ASK_DELETE: u8 = 2;
@@ -100,6 +102,7 @@ mod view {
         asleep: false,
         woke_at: 0,
         page: None,
+        back: false,
     };
 
     fn st() -> &'static mut Menu {
@@ -249,6 +252,21 @@ mod view {
         to_app(Event { kind, x: c(x), y: c(y), ..Event::default() });
     }
 
+    // The stock view-stack pop (0x101897FC, the launcher's right swipe calls it after 0x101D7358, docs/recon.md
+    // "Launcher key handler"), from a one-shot LVGL timer: it deletes this view at once, so this block's code and
+    // timer must not be on the stack then. It reads no argument (the timer passes itself)
+    fn back_later() {
+        #[cfg(not(feature = "wp3"))]
+        {
+            const VIEW_POP: u32 = 0x1018_97FD;
+            const REPEAT_COUNT: usize = 0x10; // lv_timer_t (docs/recon-lvgl.md)
+            let t = stock!(crate::plat::stock::LV_TIMER_CREATE, fn(u32, u32, *mut c_void) -> *mut u8)(VIEW_POP, 0, core::ptr::null_mut());
+            if !t.is_null() {
+                unsafe { (t.add(REPEAT_COUNT) as *mut i32).write(1) };
+            }
+        }
+    }
+
     // CLICKED on a menu row (LVGL sends none after a scroll drag)
     extern "C" fn row_cb(e: *mut c_void) {
         let row = menu::lv::row_of(e);
@@ -267,7 +285,9 @@ mod view {
     // a tap on an app widget (stub card.rs) opened the view: start that slot as if its row was tapped; an
     // uninstalled slot leaves the menu
     fn launch_widget(m: &mut Menu) {
-        let want = core::mem::take(&mut crate::plat::stub_ram().launch);
+        let raw = core::mem::take(&mut crate::plat::stub_ram().launch);
+        let want = raw & !wp2_core::layout::LAUNCH_BACK;
+        m.back = raw & wp2_core::layout::LAUNCH_BACK != 0;
         let Some(row) = m.entries.iter().position(|e| e.is_some_and(|e| e.slot + 1 == want)) else { return };
         m.launched = row;
         match app::launch(want - 1) {
@@ -392,7 +412,9 @@ mod view {
                 app::stop_app();
                 show_app(false);
                 if let Some(code) = exited.filter(|&c| c != 0) {
-                    fail(m.launched, code);
+                    fail(m.launched, code); // stays on the menu, which shows the error
+                } else if core::mem::take(&mut m.back) {
+                    back_later();
                 }
             }
         }

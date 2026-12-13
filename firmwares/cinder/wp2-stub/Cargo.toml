@@ -1,0 +1,15 @@
+[package]
+name = "cinder-wp2-stub"
+description = "Cinder's stub for the Watch Pro 2: the core hooks, with an app list of our apps and a few stock ones"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+wp2-core = { path = "../../../fw/wp2-core" }
+wp2-stub = { path = "../../../fw/wp2-stub" }
+
+[[bin]]
+name = "cinder-wp2-stub"
+test = false
+bench = false

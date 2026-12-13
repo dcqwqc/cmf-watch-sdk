@@ -5,6 +5,8 @@ pub const VIEW_ID: u16 = 0xF0;
 pub const SLOTS: u8 = 16;
 pub const SLOTS_OLD: u8 = 8;
 pub const LOADER_SLOT: u8 = 0xFF;
+// StubRam.launch | this: started from a row of the stock app list, the loader pops back there when the app ends
+pub const LAUNCH_BACK: u8 = 0x80;
 pub const LOADER_ABI_MINOR: u16 = 3;
 // the stub's own release, bumped with every stub change that goes out by OTA. A host reads it with INFO for
 // STUB_SLOT (docs/abi-1.4.md, "Stub version"): the watch reports 1.0.0.73 whatever app.bin it runs, so this is the
