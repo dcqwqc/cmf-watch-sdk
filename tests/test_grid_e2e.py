@@ -1,6 +1,6 @@
 """Grid View (Settings > App view, the stock waterfall style; docs/recon.md "Grid View"). FMC: the Custom Apps icon
 first, a tap opens the loader; all 25 stock icons after it (26: a last left icon, the scroll handler's neighbour is
-the stub's hidden one). Cinder: an icon per installed app, then Heart Rate, Music and Find My Phone. Needs
+the stub's hidden one). Cinder: an icon per installed app, then Heart Rate, Music, Find My Phone and Settings. Needs
 target/app-wp2.bin and target/cinder/app-wp2.bin (scripts/build-fw [cinder]), target/loader.wp2app and hello.
 Frames go to runs/grid/."""
 import unittest
@@ -15,7 +15,7 @@ OUT = paths.ROOT / "runs" / "grid"
 RUNNING = harness.STUB_RAM + 6
 SETTINGS_VIEW, APP_VIEW_Y, GRID_VIEW_Y = 0x44, 290, 320  # Settings > App view (view 160) > Grid View
 # icon centres with the grid at the top: 96 px icons, row pitch 136, columns at x 29 / 185 / 341, 80 px padding
-CENTRE = ((233, 128), (77, 196), (389, 196), (233, 264))
+CENTRE = ((233, 128), (77, 196), (389, 196), (233, 264), (77, 332))
 MUSIC_VIEW = 0x90
 
 
@@ -84,6 +84,10 @@ class GridTest(unittest.TestCase):
         # icon 2: Music, after Heart Rate; the other stock icons are hidden
         tap(emu, 2)
         self.assertEqual(harness.focused(emu), MUSIC_VIEW)
+        # icon 4: Settings, the last one, on the left (5 icons: the stub's hidden neighbour after it)
+        open_grid(emu)
+        tap(emu, 4)
+        self.assertEqual(harness.focused(emu), SETTINGS_VIEW)
         self.healthy(emu)
 
 

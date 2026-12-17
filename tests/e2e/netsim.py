@@ -21,7 +21,10 @@ def netsim():
     """netsimd with a free H4 port; yields the port."""
     port = harness.free_port()
     proc = subprocess.Popen([str(NETSIMD.expanduser()), "--instance", INSTANCE, "--hci-port", str(port),
-                             "--no-cli-ui", "--no-web-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             # a local port scanner (Commutator's) connects and leaves: without --no-shutdown that
+                             # "last device disconnected" ends netsimd before QEMU connects
+                             "--no-cli-ui", "--no-web-ui", "--no-shutdown"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):
             if proc.poll() is not None:

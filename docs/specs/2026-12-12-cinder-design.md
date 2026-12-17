@@ -82,7 +82,7 @@ Each stage ends with an e2e test in `tests/` on the emulator.
 1. **Folder and label.** `firmwares/cinder/` with the FMC hooks as they are, `make fw FIRMWARE=cinder`.
 2. **Stock menu.** Recon first: map the 25 stock rows to names, measure the RES heap with all icons, try a page
    view pushed from the list. Then the stub: hide the rows off the keep list (a fixed table in the stub; first cut
-   Heart Rate, Music, Find My Phone; no Settings), one row per installed app in `WP2ORDER` order, a tap starts it.
+   Heart Rate, Music, Find My Phone, Settings), one row per installed app in `WP2ORDER` order, a tap starts it.
 3. **No Nothing X.** Recon: weather opcode, the ANCS gate (static, then emulator with a Bumble ANCS server on
    Netsim if the static answer is unclear). Then a host-side `wp2apps setup` (bond, bind, time, weather) as the
    reference for the companion, and the companion port.

@@ -1,5 +1,5 @@
 """Cinder's app list (firmwares/cinder, docs/firmwares.md "Stock app list"): a row per installed app at the top of the
-stock list, then only the kept stock rows (Heart Rate, Music, Find My Phone); a tap starts the app, its end comes back to the list. Needs
+stock list, then only the kept stock rows (Heart Rate, Music, Find My Phone, Settings); a tap starts the app, its end comes back to the list. Needs
 target/cinder/app-wp2.bin (scripts/build-fw cinder), target/loader.wp2app and hello (scripts/build-app). Frames go
 to runs/cinder/."""
 import unittest
