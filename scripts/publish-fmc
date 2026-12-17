@@ -4,6 +4,8 @@
   publish-fmc draft firmware target/fw-wp2.bin   checks, uploads a new unpublished record, prints its id
   publish-fmc draft loader target/loader.wp2app
   publish-fmc draft firmware target/fw-wp3.bin wp3   the same for the Watch 3 Pro (its own FMC records)
+  publish-fmc draft firmware target/fw-cinder.bin cinder   Cinder (firmwares/cinder), a Watch Pro 2 firmware of its
+                                                 own: one record of kind `custom`; it takes the wp2 App Loader
   publish-fmc promote DRAFT_ID SHA256 OUT_DIR    the draft's image onto the live record, the draft deleted;
                                                  leaves the image and the description
                                                  (<kind>-notes.md) in OUT_DIR, prints the git tag
@@ -13,6 +15,8 @@ Env: FMC_PUBLISHER_EMAIL, FMC_PUBLISHER_PASSWORD (a `publishers` account), FMC_U
 FMC_DESCRIPTION (markdown; empty keeps the live record's), FMC_NOTES (markdown; empty: generated), GITHUB_SHA.
 Watch 3 Pro: FMC_LIVE_PATCHED_WP3, FMC_LIVE_LOADER_WP3, the ids of its two live records (created once in the FMC
 admin UI, with a version such as 1.0.1.77-wp3.0 and stub 0); without them a wp3 draft is refused.
+Cinder: FMC_LIVE_PATCHED_CINDER, its live record (kind `custom`, so FMC Companion, which offers the newest `patched`
+record of the watch's device, never offers it to FMC users; version 1.0.0.73-cinder.0, stub 0).
 
 Release notes go into `firmwares.changelog` ([{version, stub?, notes}], newest first), which FMC Companion shows under
 What's new. Generated notes are the subjects of the commits since the live release's tag that touch its sources.
@@ -35,17 +39,20 @@ URL = os.environ.get("FMC_URL", "https://fmc.freethinkel.dev").rstrip("/")
 LIVE = {  # the records the store shows, per model
     "wp2": {"patched": "kqbnulphohzw2wb", "loader": "bfe60t13x4bgbgc"},
     "wp3": {"patched": os.environ.get("FMC_LIVE_PATCHED_WP3", ""), "loader": os.environ.get("FMC_LIVE_LOADER_WP3", "")},
+    "cinder": {"patched": os.environ.get("FMC_LIVE_PATCHED_CINDER", ""), "loader": ""},  # loader: wp2's
 }
 KIND = {"firmware": "patched", "loader": "loader"}
 SOURCE = {"patched": "https://github.com/cmf-tech-community/cmf-watch-sdk",
           "loader": "https://github.com/cmf-tech-community/cmf-watch-sdk/tree/main/fw/wp2-loader"}
-BOARD = {"wp2": "jx402_01_3089c", "wp3": "jx402_08"}  # fmc_frontend ota-image.ts reads it at 0x60
+BOARD = {"wp2": "jx402_01_3089c", "wp3": "jx402_08", "cinder": "jx402_01_3089c"}  # fmc_frontend ota-image.ts reads it at 0x60
 LOADER_MODEL = {"wp2": 0, "wp3": 2}  # package header byte 0x38 (wp2apps pack --model)
 RECORDS = "/api/collections/firmwares/records"
 PATHS = {"wp2": {"patched": ["fw/wp2-stub", "fw/wp2-core", "firmwares/fmc/wp2-stub", "firmwares/fmc/firmware.toml"],
                  "loader": ["fw/wp2-loader", "fw/wp2-core"]},
          "wp3": {"patched": ["firmwares/fmc/wp3-stub", "fw/wp2-core", "firmwares/fmc/firmware.toml"],
-                 "loader": ["fw/wp2-loader", "fw/wp2-core"]}}
+                 "loader": ["fw/wp2-loader", "fw/wp2-core"]},
+         "cinder": {"patched": ["fw/wp2-stub", "fw/wp2-core", "firmwares/cinder/wp2-stub", "firmwares/cinder/firmware.toml"]}}
+FIRMWARE_KINDS = ("patched", "custom")  # a firmware image's record kinds; Cinder's is custom
 
 
 def call(method, path, token="", fields=None, image=None, body=None):
@@ -93,7 +100,7 @@ def live_id(model, kind):
 
 
 def tag_of(rec, model="wp2"):
-    tag = f"stub-v{rec['stub']}" if rec["kind"] == "patched" else f"loader-{rec['version']}"
+    tag = f"loader-{rec['version']}" if rec["kind"] == "loader" else f"stub-v{rec['stub']}"
     return tag if model == "wp2" else f"{model}-{tag}"  # wp2 tags unchanged
 
 
@@ -115,7 +122,7 @@ def notes_since(kind, tag, model="wp2"):
 
 
 def changelog(live, version, stub, notes):
-    entry = {"version": version, "notes": notes} | ({"stub": stub} if live["kind"] == "patched" else {})
+    entry = {"version": version, "notes": notes} | ({"stub": stub} if live["kind"] != "loader" else {})
     return [entry] + [e for e in live.get("changelog") or [] if e.get("version") != version]
 
 
@@ -126,6 +133,7 @@ def draft(what, path, model="wp2"):
     live = call("GET", f"{RECORDS}/{lid}", token)
     sha7 = os.environ["GITHUB_SHA"][:7]
     if kind == "patched":
+        need(live["kind"] in FIRMWARE_KINDS, f"the live record {lid} is a {live['kind']}, not a firmware")
         stub = stub_version()
         need(stub > live["stub"], f"STUB_VERSION {stub} is not above the live record's stub {live['stub']}")
         board = data[0x60:0x60 + 28].split(b"\0")[0].decode(errors="replace")
@@ -153,7 +161,7 @@ def draft(what, path, model="wp2"):
         "name": f"{live['name']} (draft {sha7})", "summary": live["summary"],
         "description": os.environ.get("FMC_DESCRIPTION") or live["description"],
         "version": version, "device": live["device"], "author": live["author"], "source": SOURCE[kind],
-        "kind": kind, "base": live["base"], "stub": stub, "published": "false", "tested": "emulator",
+        "kind": live["kind"], "base": live["base"], "stub": stub, "published": "false", "tested": "emulator",
     }, (Path(path).name, data))
     print(f"draft {rec['id']}: {kind} {version}, sha256 {hashlib.sha256(data).hexdigest()}", file=sys.stderr)
     print(rec["id"])
@@ -162,12 +170,14 @@ def draft(what, path, model="wp2"):
 def promote(draft_id, sha256, out, model="wp2"):
     token = login()
     rec = call("GET", f"{RECORDS}/{draft_id}", token)
-    need(not rec["published"] and rec["kind"] in KIND.values(), f"{draft_id} is not a draft")
+    need(not rec["published"] and rec["kind"] in (*FIRMWARE_KINDS, "loader"), f"{draft_id} is not a draft")
     need(rec.get("tested") in ("emulator", "hardware"), "draft verification level must be emulator or hardware")
     data = file_of(rec, token)
     need(hashlib.sha256(data).hexdigest() == sha256, "the draft's image is not the one the draft job uploaded")
-    live = call("GET", f"{RECORDS}/{live_id(model, rec['kind'])}", token)
-    if rec["kind"] == "patched":
+    kind = "loader" if rec["kind"] == "loader" else "patched"
+    live = call("GET", f"{RECORDS}/{live_id(model, kind)}", token)
+    need(live["kind"] == rec["kind"], f"draft kind {rec['kind']} is not the live record's {live['kind']}")
+    if kind == "patched":
         need(rec["stub"] > live["stub"], f"draft stub {rec['stub']} is not above the live stub {live['stub']}")
     sfx = "" if model == "wp2" else f"-{model}"
     name = f"loader{sfx}.wp2app" if rec["kind"] == "loader" else f"app_loader{sfx.replace('-', '_')}_stub{rec['stub']}.bin"
@@ -178,7 +188,7 @@ def promote(draft_id, sha256, out, model="wp2"):
     call("DELETE", f"{RECORDS}/{draft_id}", token)
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out) / name).write_bytes(data)
-    (Path(out) / f"{rec['kind']}-notes.md").write_text(rec["description"])  # the GitHub release's text
+    (Path(out) / f"{kind}-notes.md").write_text(rec["description"])  # the GitHub release's text
     print(tag_of(rec, model))
 
 

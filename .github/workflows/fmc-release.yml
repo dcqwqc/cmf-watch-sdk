@@ -5,6 +5,8 @@
 # promote reads the image back, checks its sha256 and preserves the draft verification level.
 # model: Watch Pro 2 (wp2), Watch 3 Pro (wp3) or both; each model has its own FMC records (wp3: repository variables
 # FMC_LIVE_PATCHED_WP3 / FMC_LIVE_LOADER_WP3, see scripts/publish-fmc) and its own tags (wp3-stub-vN, wp3-loader-...).
+# cinder: the Cinder firmware (firmwares/cinder) for the Watch Pro 2, firmware only (it takes the wp2 App Loader); its
+# record (kind custom) is FMC_LIVE_PATCHED_CINDER, its tags cinder-stub-vN.
 name: FMC release
 
 on:
@@ -15,9 +17,9 @@ on:
         type: choice
         options: [firmware, loader, both]
       model:
-        description: Which watch (wp2 = Watch Pro 2, wp3 = Watch 3 Pro)
+        description: Which watch (wp2 = Watch Pro 2, wp3 = Watch 3 Pro; cinder = the Cinder firmware, Watch Pro 2)
         type: choice
-        options: [wp2, wp3, both]
+        options: [wp2, wp3, both, cinder]
         default: wp2
       description:
         description: Store description, markdown (\n for a line break; empty keeps the live text; `both` gives it to both records)
@@ -28,7 +30,8 @@ on:
         type: string
         required: false
 
-concurrency: fmc-release
+# Cinder's record is its own: its run does not wait behind an FMC run held for promote approval
+concurrency: fmc-release${{ inputs.model == 'cinder' && '-cinder' || '' }}
 
 jobs:
   draft:
@@ -53,7 +56,7 @@ jobs:
           git lfs pull --include dumps/binaries/firmware/JX402_V1.0.0.73.bin
           sha256sum dumps/binaries/firmware/JX402_V1.0.0.73.bin | grep -q '^30903fc8'
       # the pinned commit above predates the Watch 3 Pro image: that one file from the commit that added it
-      - if: inputs.model != 'wp2'
+      - if: inputs.model == 'wp3' || inputs.model == 'both'
         uses: actions/checkout@v4
         with:
           repository: arnav-kr/cmf-watch-utils
@@ -61,7 +64,7 @@ jobs:
           path: cmf-watch-utils-wp3
           sparse-checkout: dumps/binaries/firmware
       - name: Stock firmware, Watch 3 Pro (LFS, this one file only)
-        if: inputs.model != 'wp2'
+        if: inputs.model == 'wp3' || inputs.model == 'both'
         run: |
           f=dumps/binaries/firmware/JX402_w3pro_V1.0.1.77.bin
           (cd cmf-watch-utils-wp3 && git lfs pull --include "$f")
@@ -88,7 +91,12 @@ jobs:
           scripts/build-fw
           stub=$(grep -oP 'STUB_VERSION: u32 = \K\d+' fw/wp2-core/src/layout.rs)
           uv run --locked wp2apps ota-image --app target/app-wp2.bin --output target/fw-wp2.bin --version-code $((0x10000 + stub))
-          if [ "${{ inputs.model }}" != wp2 ]; then
+          if [ "${{ inputs.model }}" = cinder ]; then
+            scripts/build-fw cinder
+            uv run --locked wp2apps ota-image --app target/cinder/app-wp2.bin --output target/fw-cinder.bin \
+              --version-code $((0x10000 + stub))
+          fi
+          if [ "${{ inputs.model }}" = wp3 ] || [ "${{ inputs.model }}" = both ]; then
             test -f target/app-wp3.bin  # build-fw skips it without the 3 Pro stock image
             uv run --locked wp2apps ota-image --model wp3 --app target/app-wp3.bin --output target/fw-wp3.bin \
               --version-code $((0x10000 + stub))
@@ -100,6 +108,7 @@ jobs:
           FMC_PUBLISHER_PASSWORD: ${{ secrets.FMC_PUBLISHER_PASSWORD }}
           FMC_LIVE_PATCHED_WP3: ${{ vars.FMC_LIVE_PATCHED_WP3 }}
           FMC_LIVE_LOADER_WP3: ${{ vars.FMC_LIVE_LOADER_WP3 }}
+          FMC_LIVE_PATCHED_CINDER: ${{ vars.FMC_LIVE_PATCHED_CINDER }}
           FMC_DESCRIPTION: ${{ inputs.description }}
           FMC_NOTES: ${{ inputs.notes }}
           WHAT: ${{ inputs.what }}
@@ -110,7 +119,18 @@ jobs:
           models=$([ "$MODEL" = both ] && echo "wp2 wp3" || echo "$MODEL")
           # the Watch 3 Pro records must exist before anything is uploaded (with `both`, a refusal after the wp2
           # drafts would leave those on FMC)
-          if [ "$MODEL" != wp2 ]; then
+          if [ "$MODEL" = cinder ]; then
+            if [ "$WHAT" != firmware ]; then
+              echo "refused: Cinder releases its firmware only (the App Loader is the Watch Pro 2 one)" >&2; exit 1
+            fi
+            if [ -z "$FMC_LIVE_PATCHED_CINDER" ]; then
+              echo "refused: set the repository variable FMC_LIVE_PATCHED_CINDER (scripts/publish-fmc)" >&2; exit 1
+            fi
+            if [ -z "$FMC_NOTES" ] && [ -z "$(git tag --list 'cinder-*')" ]; then
+              echo "refused: the first Cinder release needs the notes input" >&2; exit 1
+            fi
+          fi
+          if [ "$MODEL" = wp3 ] || [ "$MODEL" = both ]; then
             if [ "$WHAT" != loader ] && [ -z "$FMC_LIVE_PATCHED_WP3" ]; then
               echo "refused: set the repository variable FMC_LIVE_PATCHED_WP3 (docs/ota.md)" >&2; exit 1
             fi
@@ -152,6 +172,7 @@ jobs:
           FMC_PUBLISHER_PASSWORD: ${{ secrets.FMC_PUBLISHER_PASSWORD }}
           FMC_LIVE_PATCHED_WP3: ${{ vars.FMC_LIVE_PATCHED_WP3 }}
           FMC_LIVE_LOADER_WP3: ${{ vars.FMC_LIVE_LOADER_WP3 }}
+          FMC_LIVE_PATCHED_CINDER: ${{ vars.FMC_LIVE_PATCHED_CINDER }}
           GH_TOKEN: ${{ github.token }}
           DRAFTS: ${{ needs.draft.outputs.drafts }}
         run: |
@@ -161,7 +182,7 @@ jobs:
           # commits since the previous tag of the same kind and model. The firmware's has no file (the image is the
           # vendor's: FMC only)
           release() {  # tag title notes-file [gh release create args: files, flags]
-            k=${1#wp3-}; pre=${1%"$k"}${k%%[0-9]*}  # stub-v, loader-, wp3-stub-v, wp3-loader-
+            k=${1#wp3-}; pre=${1%"$k"}${k%%[0-9]*}  # stub-v, loader-, wp3-stub-v, wp3-loader-, cinder-stub-v
             prev=$(git tag --list "$pre*" --sort=-creatordate | grep -vx "$1" | head -1)
             gh release create "$1" "${@:4}" --title "$2" --notes-file "$3" --generate-notes \
               ${prev:+--notes-start-tag "$prev"}
@@ -172,7 +193,7 @@ jobs:
             [ -n "$id" ] || continue
             tag=$(scripts/publish-fmc promote "$id" "$sha" out "$m")
             git tag "$tag" "$GITHUB_SHA" && git push origin "$tag"
-            suffix=""; [ "$m" = wp3 ] && suffix=" (Watch 3 Pro)"
+            suffix=""; [ "$m" = wp3 ] && suffix=" (Watch 3 Pro)"; [ "$m" = cinder ] && suffix=" (Cinder)"
             if [ "$kind" = loader ]; then
               f=out/loader.wp2app; [ "$m" = wp3 ] && f=out/loader-wp3.wp2app
               release "$tag" "App Loader$suffix $tag" out/loader-notes.md "$f"

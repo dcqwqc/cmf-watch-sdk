@@ -42,6 +42,16 @@ class PublishFmcModels(unittest.TestCase):
         self.assertEqual(mod.BOARD["wp3"], "jx402_08")
         self.assertEqual(mod.LOADER_MODEL, {"wp2": 0, "wp3": 2})
 
+    def test_cinder_own_firmware_record_wp2_loader(self):
+        mod = load({"FMC_LIVE_PATCHED_CINDER": "c1"})
+        self.assertEqual(mod.live_id("cinder", "patched"), "c1")
+        self.assertEqual(mod.BOARD["cinder"], mod.BOARD["wp2"])
+        with self.assertRaises(SystemExit):
+            mod.live_id("cinder", "loader")
+        self.assertEqual(mod.tag_of({"kind": "custom", "stub": 14}, "cinder"), "cinder-stub-v14")
+        self.assertIn("firmwares/cinder/wp2-stub", mod.PATHS["cinder"]["patched"])
+        self.assertEqual(mod.changelog({"kind": "custom"}, "v1", 14, "n"), [{"version": "v1", "notes": "n", "stub": 14}])
+
     def test_unknown_model_refused(self):
         with self.assertRaises(SystemExit):
             load({}).live_id("wp9", "patched")
@@ -80,7 +90,7 @@ class PromotionVerification(unittest.TestCase):
         calls = []
         def call(method, path, token, fields=None, upload=None):
             calls.append((method, fields))
-            return rec if path.endswith("/draft") else {"id": "live"}
+            return rec if path.endswith("/draft") else {"id": "live", "kind": "loader"}
         with tempfile.TemporaryDirectory() as out, mock.patch.object(fmc, "login", return_value="synthetic"), \
              mock.patch.object(fmc, "call", side_effect=call), mock.patch.object(fmc, "file_of", return_value=data), \
              mock.patch.object(fmc, "live_id", return_value="live"), contextlib.redirect_stdout(io.StringIO()):

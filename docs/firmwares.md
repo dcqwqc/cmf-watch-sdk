@@ -74,6 +74,11 @@ the loader (`StubRam.launch` with `LAUNCH_BACK`); when it ends the loader pops b
 16 Voice Assistant, 17 Stopwatch, 18 Timers, 19 Alarms, 20 Calculator, 21 Calendar, 22 Flashlight, 23 Find My Phone,
 24 Settings.
 
-Only the list style has these rows; with the waterfall style (Settings > App view) the list stays stock.
+Grid View (Settings > App view, the stock waterfall style) has the same 25 icons in the same order:
+`applist::grid_apps(data, keep)` (a firmware's own `applist_grid_layout`) puts an icon per installed app first and
+hides the stock icons not in `keep`.
 
-Release: only FMC goes through `.github/workflows/fmc-release.yml` and `scripts/publish-fmc`.
+Release: FMC and Cinder go through `.github/workflows/fmc-release.yml` and `scripts/publish-fmc`. Cinder is the model
+`cinder` there, firmware only (it takes the Watch Pro 2 App Loader): one FMC record of kind `custom` (FMC Companion
+offers only the newest `patched` record, so FMC users are never offered Cinder), its id in the repository variable
+`FMC_LIVE_PATCHED_CINDER`, tags `cinder-stub-vN`, a concurrency group of its own.
