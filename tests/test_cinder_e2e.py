@@ -1,5 +1,5 @@
 """Cinder's app list (firmwares/cinder, docs/firmwares.md "Stock app list"): a row per installed app at the top of the
-stock list, then only the kept stock rows; a tap starts the app, its end comes back to the list. Needs
+stock list, then only the kept stock rows (Heart Rate, Music, Find My Phone); a tap starts the app, its end comes back to the list. Needs
 target/cinder/app-wp2.bin (scripts/build-fw cinder), target/loader.wp2app and hello (scripts/build-app). Frames go
 to runs/cinder/."""
 import unittest
@@ -13,7 +13,7 @@ from wp2apps import firmware, paths
 OUT = paths.ROOT / "runs" / "cinder"
 RUNNING = harness.STUB_RAM + 6
 ROW_Y = lambda row: harness.APPS_ROW_Y + 104 * row  # list rows: 96 px and 8 apart (docs/recon.md)
-STOPWATCH_VIEW = 0x1C  # stock row 17's target (docs/recon.md "Stock app list")
+MUSIC_VIEW = 0x90  # stock row 12's target (docs/recon.md "Stock app list")
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd and gdb)")
@@ -38,11 +38,11 @@ class CinderAppListTest(unittest.TestCase):
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
             save_png(OUT / "back.png", *emu.frame())
 
-            # row 1: Stopwatch, the first kept stock row; Exercise (stock row 0) and the rest before it are hidden
+            # row 2: Music, the second kept stock row after Heart Rate; the stock rows between them are hidden
             harness.to_app_list(emu, bottom=False)
-            emu.send(f"t 1 233 {ROW_Y(1)}", f"t 0 233 {ROW_Y(1)}", pause=3)
-            self.assertEqual(harness.focused(emu), STOPWATCH_VIEW)
-            save_png(OUT / "stopwatch.png", *emu.frame())
+            emu.send(f"t 1 233 {ROW_Y(2)}", f"t 0 233 {ROW_Y(2)}", pause=3)
+            self.assertEqual(harness.focused(emu), MUSIC_VIEW)
+            save_png(OUT / "music.png", *emu.frame())
 
 
 if __name__ == "__main__":

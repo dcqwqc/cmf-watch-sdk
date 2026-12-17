@@ -4,8 +4,8 @@
 use wp2_stub::{applist, StubHeader};
 
 // Stock app list rows that stay, by their index in the stock table (docs/firmwares.md, "Stock app list"):
-// 17 Stopwatch, 18 Timers, 19 Alarms, 22 Flashlight, 24 Settings
-const KEEP: [u8; 5] = [17, 18, 19, 22, 24];
+// 2 Heart Rate, 12 Music, 23 Find My Phone. No Settings: the owner's choice (2026-12-17)
+const KEEP: [u8; 3] = [2, 12, 23];
 
 #[unsafe(link_section = ".header")]
 #[used]
