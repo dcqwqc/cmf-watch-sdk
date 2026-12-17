@@ -430,11 +430,15 @@ mod view {
             let escape = escape_due(owned, m.button_at, consumed, polled, app::millis());
             if exited.is_some() || escape {
                 app::stop_app();
-                show_app(false);
+                let back = core::mem::take(&mut m.back);
                 if let Some(code) = exited.filter(|&c| c != 0) {
+                    show_app(false);
                     fail(m.launched, code); // stays on the menu, which shows the error
-                } else if core::mem::take(&mut m.back) {
+                } else if back {
+                    // the menu is never shown: the app's last frame stays until the pop draws the list
                     back_later();
+                } else {
+                    show_app(false);
                 }
             }
         }
