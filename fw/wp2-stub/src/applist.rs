@@ -1,7 +1,11 @@
-// "Custom Apps" row at the top of the stock app list (list style), built like the stock rows (docs/recon.md).
+// "Custom Apps" row at the top of the stock app list (list style), built like the stock rows (docs/recon.md); or,
+// for a firmware that wants it (`app_rows`), a row per installed app and only some of the stock rows.
 use core::mem::transmute;
+use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
+use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK};
 use wp2_core::load::sync_psram;
+use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC};
 
 const STOCK_LAYOUT: u32 = 0x1005EEE5;
 const OBJ_CREATE: u32 = 0x10127CFD;
@@ -27,8 +31,10 @@ const VLABEL_CREATE: u32 = 0x1005B579;
 const VLABEL_SET_LONG_MODE: u32 = 0x101ACBA5;
 const VLABEL_SET_TEXT: u32 = 0x1005B70D;
 const OPEN_VIEW: u32 = 0x101898BD;
+const LOADER_VIEW: u32 = 0xF0;
+const HIDDEN: u32 = 1;
 
-const ROWS: u8 = 25;
+pub const ROWS: u8 = 25;
 const SHORT_CLICKED: u32 = 4;
 const SCROLL: u32 = 11;
 const DELETE: u32 = 33;
@@ -55,7 +61,7 @@ pub(crate) struct ImgDsc {
 }
 
 #[repr(C)]
-struct TextRec {
+pub struct TextRec {
     text: *const u8,
     zero: u32,
 }
@@ -71,23 +77,42 @@ macro_rules! stock {
 }
 
 pub extern "C" fn wp2_applist_layout(view: *mut u8) -> i32 {
-    let rc = stock!(STOCK_LAYOUT, fn(*mut u8) -> i32)(view);
+    let rc = stock_layout(view);
     if rc == 0 {
         unsafe { add_row(*(view.add(0x14) as *const *mut u8)) };
     }
     rc
 }
 
-unsafe fn add_row(data: *mut u8) {
+/// The stock list layout; a firmware's own layout hook calls it first, then `app_rows` with the view's data.
+pub fn stock_layout(view: *mut u8) -> i32 {
+    stock!(STOCK_LAYOUT, fn(*mut u8) -> i32)(view)
+}
+
+/// The list's container when the stock layout built all its rows, else NULL.
+fn container(data: *mut u8) -> Obj {
     let cont = unsafe { *(data.add(4) as *const Obj) };
     if cont.is_null() || unsafe { *data.add(8) } != ROWS || stock!(OBJ_GET_CHILD_CNT, fn(Obj) -> u32)(cont) != ROWS as u32 {
+        return core::ptr::null_mut();
+    }
+    cont
+}
+
+unsafe fn add_row(data: *mut u8) {
+    let cont = container(data);
+    if cont.is_null() {
         return;
     }
     let Some((block, dsc)) = icon_block() else { return };
-
     // The row stays the last child: the stock fisheye walks children 0..24 and must keep seeing the stock rows.
-    let get_child = stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj);
-    let align_to = stock!(OBJ_ALIGN_TO, fn(Obj, Obj, u32, i32, i32) -> ());
+    let Some(row) = new_row(cont, data, block, dsc, &LABEL, clicked, core::ptr::null_mut()) else { return };
+    chain(cont, row, &[]);
+}
+
+/// A row like the stock ones, last child of `cont`, its image showing `dsc` from `block` (freed with the image),
+/// `text` next to it, `click(user)` on a tap; the stock fisheye is applied to it on scroll. None frees `block`.
+fn new_row(cont: Obj, data: *mut u8, block: *mut u8, dsc: *const ImgDsc, text: *const TextRec,
+           click: extern "C" fn(*mut u8), user: *mut u8) -> Option<Obj> {
     let add_flag = stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ());
     let set_size = stock!(OBJ_SET_SIZE, fn(Obj, i32, i32) -> ());
     let add_cb = stock!(OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8);
@@ -95,30 +120,110 @@ unsafe fn add_row(data: *mut u8) {
     let img = if row.is_null() { row } else { stock!(VIMG_CREATE, fn(Obj) -> Obj)(row) };
     if img.is_null() {
         unsafe { heap::free(RES, block) };
-        return;
+        return None;
     }
     add_cb(img, freed, DELETE, block);
     set_size(row, 0x18A, ICON as i32);
-    add_cb(row, clicked, SHORT_CLICKED, core::ptr::null_mut());
-    stock!(OBJ_ALIGN, fn(Obj, u32, i32, i32) -> ())(row, ALIGN_TOP_LEFT, 0x10, 0x50);
+    add_cb(row, click, SHORT_CLICKED, user);
     add_flag(img, EVENT_BUBBLE);
     stock!(VIMG_SET_SRC, fn(Obj, *const ImgDsc) -> ())(img, dsc);
     let lab = stock!(VLABEL_CREATE, fn(Obj) -> Obj)(row);
     set_size(lab, 0x172 - ICON as i32, unsafe { *(data.add(0x214) as *const i32) });
     stock!(OBJ_ADD_STYLE, fn(Obj, *mut u8, u32) -> ())(lab, unsafe { data.add(0x200) }, 0);
     stock!(VLABEL_SET_LONG_MODE, fn(Obj, u32) -> ())(lab, 3);
-    stock!(VLABEL_SET_TEXT, fn(Obj, *const TextRec) -> ())(lab, &LABEL);
+    stock!(VLABEL_SET_TEXT, fn(Obj, *const TextRec) -> ())(lab, text);
     add_flag(lab, EVENT_BUBBLE);
-    align_to(lab, img, OUT_RIGHT_MID, 0x18, 0);
+    stock!(OBJ_ALIGN_TO, fn(Obj, Obj, u32, i32, i32) -> ())(lab, img, OUT_RIGHT_MID, 0x18, 0);
+    add_cb(cont, fisheye, SCROLL, row);
+    Some(row)
+}
 
-    let mut prev = row;
-    for i in 0..ROWS as i32 {
-        let r = get_child(cont, i);
+/// Lays the list out from the top: `first` (our first row), the rows of ours after it (children 25.. in order),
+/// then every stock row that is not hidden; `hidden` are stock row indices. Then one scroll event runs the fisheye.
+fn chain(cont: Obj, first: Obj, hidden: &[u8]) {
+    let get_child = stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj);
+    let align_to = stock!(OBJ_ALIGN_TO, fn(Obj, Obj, u32, i32, i32) -> ());
+    stock!(OBJ_ALIGN, fn(Obj, u32, i32, i32) -> ())(first, ALIGN_TOP_LEFT, 0x10, 0x50);
+    let mut prev = first;
+    let count = stock!(OBJ_GET_CHILD_CNT, fn(Obj) -> u32)(cont) as i32;
+    let ours = (ROWS as i32..count).map(|i| get_child(cont, i)).filter(|&r| r != first);
+    let stock_rows = (0..ROWS).filter(|i| !hidden.contains(i)).map(|i| get_child(cont, i.into()));
+    for r in ours.chain(stock_rows) {
         align_to(r, prev, OUT_BOTTOM_LEFT, 0, 8);
         prev = r;
     }
-    add_cb(cont, fisheye, SCROLL, row);
     stock!(EVENT_SEND, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, core::ptr::null_mut());
+}
+
+/// A row per installed app at the top of the list (its package icon, else the Custom Apps one, and its name; a tap
+/// starts it, its end comes back here), then the stock rows whose index is in `keep` (stock order, docs/firmwares.md
+/// lists them). Apps in slot order. Without the stock rows built, the list stays stock.
+pub fn app_rows(data: *mut u8, keep: &[u8]) {
+    let cont = container(data);
+    if cont.is_null() {
+        return;
+    }
+    let mut first: Obj = core::ptr::null_mut();
+    for slot in 0..stub_ram().slots() {
+        if let Some(row) = app_row(cont, data, slot) {
+            first = if first.is_null() { row } else { first };
+        }
+    }
+    let mut hidden = [0u8; ROWS as usize];
+    let mut n = 0;
+    for i in (0..ROWS).filter(|i| !keep.contains(i)) {
+        stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ())(stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(cont, i.into()), HIDDEN);
+        hidden[n] = i;
+        n += 1;
+    }
+    if first.is_null() {
+        // no app: the first kept stock row goes to the top
+        let Some(top) = (0..ROWS).find(|i| keep.contains(i)) else { return };
+        first = stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(cont, top.into());
+        hidden[n] = top;
+        n += 1;
+    }
+    chain(cont, first, &hidden[..n]);
+}
+
+// the name after the image block's descriptor: TextRec, then the NUL-terminated name
+const NAME_AT: usize = size_of::<TextRec>();
+const NAME_BYTES: usize = NAME_AT + 25;
+
+fn app_row(cont: Obj, data: *mut u8, slot: u8) -> Option<Obj> {
+    let path = slot_path(slot, false);
+    let mut file: File = [0; 0x2C];
+    if fs::open(&mut file, &path, fs::READ) < 0 {
+        return None;
+    }
+    let mut raw = [0u8; HEADER_SIZE];
+    let mut desc = [0u8; ICON_DESC];
+    let header = fs::read_exact(&mut file, &mut raw)
+        .then(|| parse_header(&raw).ok())
+        .flatten()
+        .filter(|h| check_slot(h, slot).is_ok());
+    let has_icon = header.is_some_and(|h| fs::read_exact(&mut file, &mut desc) && icon_ok(&desc, h.image_size));
+    let made = header.and_then(|h| {
+        image_block_extra(ICON, NAME_BYTES, |px| if has_icon { fs::read_exact(&mut file, px) } else { draw_icon(px); true })
+            .map(|b| (h, b))
+    });
+    fs::close(&mut file);
+    let (h, (block, dsc, extra)) = made?;
+    let len = h.name.iter().position(|&b| b == 0).unwrap_or(h.name.len());
+    unsafe {
+        let name = extra.add(NAME_AT);
+        core::ptr::copy_nonoverlapping(h.name.as_ptr(), name, len);
+        *name.add(len) = 0;
+        (extra as *mut TextRec).write(TextRec { text: name, zero: 0 });
+    }
+    new_row(cont, data, block, dsc, extra as *const TextRec, open_app, (u32::from(slot) + 1) as usize as *mut u8)
+}
+
+// user data = slot + 1: the loader starts it at LAYOUT instead of showing its menu (as a widget tap, card.rs)
+extern "C" fn open_app(e: *mut u8) {
+    let want = stock!(EVENT_GET_USER_DATA, fn(*mut u8) -> *mut u8)(e) as usize as u8;
+    stub_ram().launch = want | LAUNCH_BACK;
+    stock!(OPEN_VIEW, fn(u32, u32) -> i32)(LOADER_VIEW, 0);
 }
 
 /// The Custom Apps icon in a RES block (`image_block`). Freed with `heap::free(RES, block)`.
@@ -132,8 +237,14 @@ pub(crate) fn icon_block() -> Option<(*mut u8, *const ImgDsc)> {
 /// A `side`² CF 5 image in a RES block: [64 B header like the stock resource cache's][pixels, 64-byte aligned like
 /// the stock icons][ImgDsc]; `fill` writes the pixels, false frees the block. Freed with `heap::free(RES, block)`.
 pub(crate) fn image_block(side: usize, fill: impl FnOnce(&mut [u8]) -> bool) -> Option<(*mut u8, *const ImgDsc)> {
+    image_block_extra(side, 0, fill).map(|(block, dsc, _)| (block, dsc))
+}
+
+/// `image_block` with `extra` bytes after the descriptor (4-aligned), for data that lives as long as the image.
+fn image_block_extra(side: usize, extra: usize, fill: impl FnOnce(&mut [u8]) -> bool)
+    -> Option<(*mut u8, *const ImgDsc, *mut u8)> {
     let pixels = side * side * 3;
-    let size = HEAD + pixels + size_of::<ImgDsc>();
+    let size = HEAD + pixels + size_of::<ImgDsc>() + extra;
     let block = heap::alloc(RES, size as u32, 0x40);
     if block.is_null() {
         return None;
@@ -150,7 +261,7 @@ pub(crate) fn image_block(side: usize, fill: impl FnOnce(&mut [u8]) -> bool) -> 
         dsc.write(ImgDsc { header: 5 | (side as u32) << 10 | (side as u32) << 21, size: pixels as u32, data: px });
     }
     sync_psram(block, size as u32);
-    Some((block, dsc))
+    Some((block, dsc, unsafe { (dsc as *mut u8).add(size_of::<ImgDsc>()) }))
 }
 
 // The stock fisheye (0x1005ED98) for our row: x shift, icon zoom and label opacity by distance from the centre.
@@ -180,7 +291,7 @@ extern "C" fn freed(e: *mut u8) {
 }
 
 extern "C" fn clicked(_e: *mut u8) {
-    stock!(OPEN_VIEW, fn(u32, u32) -> i32)(0xF0, 0);
+    stock!(OPEN_VIEW, fn(u32, u32) -> i32)(LOADER_VIEW, 0);
 }
 
 // Own artwork: a filled circle with a 2x2 grid of rounded squares, antialiased; distances in 1/16 px.
