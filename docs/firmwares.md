@@ -62,4 +62,18 @@ repository's `Cargo.toml`, so `firmwares/*/wp2-stub` and `firmwares/*/wp3-stub` 
 3. A patch to the stock image outside the stub goes into `src/wp2apps/firmware.py` (core) and gets a key in
    `firmware.toml` (`build.KEYS`).
 
+## Stock app list
+
+The stub's `applist::app_rows(data, keep)` (a firmware's own `applist_layout`, as Cinder's) puts a row per installed
+app at the top of the stock list and hides the stock rows whose index is not in `keep`. A tap starts the app through
+the loader (`StubRam.launch` with `LAUNCH_BACK`); when it ends the loader pops back to the list. The 25 stock rows,
+1.0.0.73, in order:
+
+0 Exercise, 1 Exercise Records, 2 Heart Rate, 3 Blood Oxygen, 4 Active Score, 5 Activity, 6 Sleep, 7 Stress,
+8 Cycles, 9 World clock, 10 Reminder, 11 Phone Call, 12 Music, 13 Camera Remote, 14 Weather, 15 Breathing,
+16 Voice Assistant, 17 Stopwatch, 18 Timers, 19 Alarms, 20 Calculator, 21 Calendar, 22 Flashlight, 23 Find My Phone,
+24 Settings.
+
+Only the list style has these rows; with the waterfall style (Settings > App view) the list stays stock.
+
 Release: only FMC goes through `.github/workflows/fmc-release.yml` and `scripts/publish-fmc`.

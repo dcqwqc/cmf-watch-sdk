@@ -1,0 +1,6 @@
+# Cinder: the stock core with our shell (docs/specs/2026-12-12-cinder-design.md). The stock app list shows a row
+# per installed app and only the stock apps in firmwares/cinder/wp2-stub/src/main.rs KEEP.
+
+[wp2]
+stub = "cinder-wp2-stub"  # firmwares/cinder/wp2-stub
+weak = 350                # Settings > Vibration: "Weak" at 35 %
