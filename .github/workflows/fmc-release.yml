@@ -30,8 +30,9 @@ on:
         type: string
         required: false
 
-# Cinder's record is its own: its run does not wait behind an FMC run held for promote approval
-concurrency: fmc-release${{ inputs.model == 'cinder' && '-cinder' || '' }}
+# one queue per model and kind of release: a loader draft does not wait behind a firmware run held for promote
+# approval, and Cinder's record is its own
+concurrency: fmc-release-${{ inputs.model }}-${{ inputs.what }}
 
 jobs:
   draft:
