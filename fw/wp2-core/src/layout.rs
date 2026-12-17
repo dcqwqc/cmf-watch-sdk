@@ -27,7 +27,8 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      the theme source 0x99 (wfsrc.rs)
 // 13 = a type 5 face widget (Briqbot) plays clip 1 again from its first frame on every screen wake (wfproc.rs,
 //      StubRam::wakes); stub header version 4
-pub const STUB_VERSION: u32 = 13;
+// 14 = Grid View: the Custom Apps icon first in the stock app list's grid style (applist.rs); stub header version 5
+pub const STUB_VERSION: u32 = 14;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 pub const STUB_RAM: u32 = 0x3871_EEC0;

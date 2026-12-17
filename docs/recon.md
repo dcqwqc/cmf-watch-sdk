@@ -241,7 +241,7 @@ The rodata word `0x101EB160` (list desc `+0xC`, stock `0x1005EEE5`) points to th
 calls the stock layout and, when that returns 0 with `data[8] == 25` and 25 children in the container, adds a
 "Custom Apps" row built exactly like the stock rows and shows it first. Its own cb on event 4 calls
 `FUN_101898bc(0xF0, 0)`. The table, the count, the indices and the view data stay stock; the row dies with the screen
-in the stock unload. Only the list style is covered: with property `0x2C == 1` (waterfall) there is no such row.
+in the stock unload. The waterfall style (Grid View) is covered since stub 14, next section.
 
 - Order: the row stays the **last child** (index 25), because the stock fisheye `0x1005ED98` (cont event 11, user
   data `data`) walks `children[0 .. data[8]]`. The row is placed with `lv_obj_align(row, 1, 0x10, 0x50)` (stock row 0's
@@ -317,6 +317,28 @@ resources (labels and icons come from vendor `/NAND:A` resources).
   authkey and failed with `bad padding`: the demo install flake (owner taps on the popup,
   `runs/e2e/demo-215315`). The host now sends `0x8049` twice and, on a zero-key reply, restarts from `0x8047`.
 
+
+### Grid View (stub 14)
+
+Settings > App view > "Grid View" sets property `0x2C` to 1: the waterfall desc `0x101EB184` (data size `0x15C`),
+layout `0x1005F180`, preload `0x1005F11C`, unload `0x1005F098`; its other handlers are stock no-ops. Ghidra and
+capstone on those plus the scroll cb `0x1004ABB0`.
+
+| Item | Value | Confidence |
+|---|---|---|
+| View data | `+0` screen, `+4` 25 × `lv_img_dsc_t` (the list's icons, 96 px), `+0x130` icon array (25 × `lv_obj_t *`, `0x10146A3D(size)`: zeroed `k_heap` block, freed by unload through `0x101CE04B`), `+0x134` container (`0x1D2` square, pad 80, scroll cb `0x1004ABB1` on event 11 with user data `data`), `+0x138` u8 25 (preload; unload frees the images by it), `+0x13C` u32 count (the scroll cb's), `+0x148` left x, `+0x14C` column gap (`0x3C` for 96 px icons), `+0x144/0x150/0x154/0x158` pitch × 9, 2, 4, ½ | high |
+| Positions | `pitch = icon.h + 0x28`; icon `i` in row `i / 3`: `i % 3 == 0` middle (`x0 + w + gap`, `y`), `1` left (`x0`, `y + pitch/2`), `2` right (`x0 + 2(w + gap)`, `y + pitch/2`); `lv_obj_set_pos 0x1012926D` | high |
+| Icon | vendor image `0x1005A015(cont)`, set_src `0x1005A02D`, pivot `0x1005A119(img, w/2, h/2)`, `user_data = i`, cb `0x1005F0DD` on event 4 (`table[user_data].target`), flag CLICKABLE (2) | high |
+| Scroll cb | zoom by distance from the centre for `objs[0 .. count]` (side columns capped at `0x119`); with a gap > 0 it bends the side columns: for every `i % 3 == 1` it sets x of `objs[i]` **and `objs[i + 1]`**, so a last left icon needs a neighbour in the array | high |
+| After the icons | `lv_obj_update_layout 0x1012A849`, saved scroll (negative: rows wrapped by `pitch·2`), `lv_obj_scroll_to_y 0x1012B381`, vendor scrollbar `0x100D93CC` | medium |
+
+The patch: the rodata word `0x101EB190` (waterfall desc `+0xC`, stock `0x1005F181`) points to the stub's layout
+(header field 20). It calls the stock layout, adds its own icons on the container (FMC: Custom Apps, a tap opens
+`0xF0`; Cinder: one per installed app plus the kept stock ones), puts them first in a new array from `0x10146A3D`
+(the old one goes back through `0x101CE04B`, the unload frees the new one the same way), places every icon in the
+array again by the formula above, hides the stock icons it leaves out, sets `+0x13C`, and adds a hidden object after
+a last left icon. Then it updates the layout, scrolls to the restored position (clamped by LVGL) and sends event
+11 once for the zoom. `+0x138` and the 25 image descriptors stay stock.
 
 ## Plan 2, task 7: app thread, time, crown and touch
 

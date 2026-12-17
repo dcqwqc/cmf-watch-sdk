@@ -42,6 +42,8 @@ pub struct StubHeader {
     pub source: unsafe extern "C" fn(),
     /// version 4: replaces `bl 0x100C286C` in the launcher's late-resume (wfproc.rs)
     pub wake: extern "C" fn() -> u32,
+    /// version 5: the Grid View style's layout (applist.rs)
+    pub applist_grid_layout: extern "C" fn(*mut u8) -> i32,
 }
 
 unsafe impl Sync for StubHeader {}
@@ -49,7 +51,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 4,
+    version: 5,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -67,6 +69,7 @@ pub const HEADER: StubHeader = StubHeader {
     image_unpack: wfimg::wp2_image_unpack,
     source: wfsrc::wp2_source,
     wake: wfproc::wp2_wake,
+    applist_grid_layout: applist::wp2_applist_grid,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

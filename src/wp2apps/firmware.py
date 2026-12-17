@@ -17,7 +17,7 @@ STUB_RAM_SIZE = 0x1000
 APP_VBASE = 0x10000000
 NOR_APP_OFFSET = 0x24000
 NOR_APP_SIZE = 0x34B000
-STUB_MAX = 0x7000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
+STUB_MAX = 0x9000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
 STUB_HEADER = struct.Struct("<4sIIIIIII")
 # header version 2 adds the watch face guard's hooks (fw/wp2-stub/src/wfguard.rs)
 STUB_HEADER_V2 = struct.Struct("<4sIIIIIII5I")
@@ -26,6 +26,8 @@ STUB_HEADER_V2 = struct.Struct("<4sIIIIIII5I")
 STUB_HEADER_V3 = struct.Struct("<4sIIIIIII5I5I")
 # header version 4 adds the wake hook (fw/wp2-stub/src/wfproc.rs, stub 13)
 STUB_HEADER_V4 = struct.Struct("<4sIIIIIII5I5II")
+# header version 5 adds the Grid View layout (fw/wp2-stub/src/applist.rs)
+STUB_HEADER_V5 = struct.Struct("<4sIIIIIII5I5III")
 VIEW_TABLE, VIEW_TABLE_END = 0x100004B8, 0x100013E8
 # 0x101461AC and 0x10055458 hold the same values but bound neighbouring tables (docs/recon.md)
 VIEW_START_LITERALS = (0x1018BC24, 0x1018DF3C)
@@ -113,9 +115,11 @@ GUARD_WP3 = (
     (0x1015533A, 0x100BA94C, FORCED_REBOOT),
     (0x100D58B2, 0x100D48B4, WF_PARSE),
 )
-# list style descriptor +0xC: its layout; waterfall (0x101EB184) is not covered
+# list style descriptor +0xC: its layout; the same slot of the waterfall style ("Grid View", 0x101EB184)
 APPLIST_LAYOUT = 0x101EB160
 STOCK_APPLIST_LAYOUT = 0x1005EEE5
+APPLIST_GRID_LAYOUT = 0x101EB190
+STOCK_APPLIST_GRID_LAYOUT = 0x1005F181
 # widget registry of the cards left of the watch face: 99 pointers, NULL at 0x40 (docs/recon.md, "Widget cards");
 # the stub's entry: {u8 id, u8 size class, u16 state size, u32 scene, u32 tap action, 5 Thumb callbacks}
 WGT_REG = 0x101EFC88
@@ -311,13 +315,14 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
 
 def add_stub(out: bytearray, stub: bytes) -> None:
     version = struct.unpack_from("<I", stub, 4)[0]
-    header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4}.get(version, STUB_HEADER)
+    header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
-    guard, (types, proc_list, image_cf, image_unpack, source, wake) = rest[:5], (*rest[5:], 0, 0, 0, 0, 0, 0)[:6]
+    guard = rest[:5]
+    types, proc_list, image_cf, image_unpack, source, wake, grid = (*rest[5:], 0, 0, 0, 0, 0, 0, 0)[:7]
     base = APP_VBASE + STUB_OFFSET
-    code = (boot, view_proc) + tuple(p for p in (ble, applist, proc_list, image_cf, image_unpack, source, wake) if p)
+    code = (boot, view_proc) + tuple(p for p in (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid) if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in (1, 2, 3, 4) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if widget:
@@ -348,6 +353,8 @@ def add_stub(out: bytearray, stub: bytes) -> None:
         put(out, BLE_CALL, thumb_bl(BLE_CALL, STOCK_BLE_READ), thumb_bl(BLE_CALL, ble & ~1))
     if applist:
         put(out, APPLIST_LAYOUT, struct.pack("<I", STOCK_APPLIST_LAYOUT), struct.pack("<I", applist))
+    if grid:
+        put(out, APPLIST_GRID_LAYOUT, struct.pack("<I", STOCK_APPLIST_GRID_LAYOUT), struct.pack("<I", grid))
     if widget:
         put(out, WGT_REG + 4 * WGT_ID, bytes(4), struct.pack("<I", widget))
     if proc_list:

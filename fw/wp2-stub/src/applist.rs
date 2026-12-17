@@ -1,9 +1,10 @@
-// "Custom Apps" row at the top of the stock app list (list style), built like the stock rows (docs/recon.md); or,
-// for a firmware that wants it (`app_rows`), a row per installed app and only some of the stock rows.
+// "Custom Apps" row at the top of the stock app list (list style), built like the stock rows (docs/recon.md), and its
+// icon first in Grid View; or, for a firmware that wants it (`app_rows`, `grid_apps`), a row / an icon per installed
+// app and only some of the stock ones.
 use core::mem::transmute;
 use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
-use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK};
+use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK, SLOTS};
 use wp2_core::load::sync_psram;
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC};
 
@@ -191,6 +192,16 @@ const NAME_AT: usize = size_of::<TextRec>();
 const NAME_BYTES: usize = NAME_AT + 25;
 
 fn app_row(cont: Obj, data: *mut u8, slot: u8) -> Option<Obj> {
+    let (block, dsc, text) = app_icon(slot)?;
+    new_row(cont, data, block, dsc, text, open_app, app_user(slot))
+}
+
+fn app_user(slot: u8) -> *mut u8 {
+    (u32::from(slot) + 1) as usize as *mut u8
+}
+
+/// The app in `slot`: its package icon (else the Custom Apps one) in an image block, its name in a TextRec after it.
+fn app_icon(slot: u8) -> Option<(*mut u8, *const ImgDsc, *const TextRec)> {
     let path = slot_path(slot, false);
     let mut file: File = [0; 0x2C];
     if fs::open(&mut file, &path, fs::READ) < 0 {
@@ -216,7 +227,139 @@ fn app_row(cont: Obj, data: *mut u8, slot: u8) -> Option<Obj> {
         *name.add(len) = 0;
         (extra as *mut TextRec).write(TextRec { text: name, zero: 0 });
     }
-    new_row(cont, data, block, dsc, extra as *const TextRec, open_app, (u32::from(slot) + 1) as usize as *mut u8)
+    Some((block, dsc, extra as *const TextRec))
+}
+
+// Grid View: the stock "waterfall" style (descriptor 0x101EB184, layout 0x1005F180). Its view data: the 25 stock
+// icons' descriptors at +4, the icon objects (a stock heap array) at +0x130, the container +0x134, their count
+// +0x13C, the left column's x +0x148 and the column gap +0x14C. Icon i sits in row i / 3: i % 3 == 0 in the middle,
+// 1 on the left and 2 on the right, half a row lower. The scroll handler (0x1004ABB0) zooms the first count icons
+// and bends the side columns by setting x of every left icon and of the one after it.
+const GRID_STOCK_LAYOUT: u32 = 0x1005F181;
+const STOCK_ALLOC: u32 = 0x10146A3D; // (size) -> zeroed block of the heap the stock layout takes its array from
+const STOCK_FREE: u32 = 0x101CE04B;
+const OBJ_SET_POS: u32 = 0x1012926D;
+const OBJ_UPDATE_LAYOUT: u32 = 0x1012A849;
+const OBJ_SCROLL_TO_Y: u32 = 0x1012B381;
+const VIMG_SET_PIVOT: u32 = 0x1005A119;
+const CLICKABLE: u32 = 2;
+const G_OBJS: usize = 0x130;
+const G_CONT: usize = 0x134;
+const G_COUNT: usize = 0x13C;
+const G_X0: usize = 0x148;
+const G_GAP: usize = 0x14C;
+
+/// The stock Grid View layout; a firmware's own grid hook calls it first, then `grid_apps` with the view's data.
+pub fn grid_stock_layout(view: *mut u8) -> i32 {
+    stock!(GRID_STOCK_LAYOUT, fn(*mut u8) -> i32)(view)
+}
+
+pub extern "C" fn wp2_applist_grid(view: *mut u8) -> i32 {
+    let rc = grid_stock_layout(view);
+    if rc == 0 {
+        let data = unsafe { *(view.add(0x14) as *const *mut u8) };
+        let cont = grid_container(data);
+        if let Some(icon) = icon_block().and_then(|(block, dsc)| grid_icon(cont, block, dsc, clicked, core::ptr::null_mut())) {
+            grid(data, cont, &[icon], |_| true);
+        }
+    }
+    rc
+}
+
+/// An icon per installed app first (slot order; a tap starts it, its end comes back here), then the stock icons whose
+/// index is in `keep`. Without the stock icons built, the grid stays stock.
+pub fn grid_apps(data: *mut u8, keep: &[u8]) {
+    let cont = grid_container(data);
+    let mut ours: [Obj; SLOTS as usize] = [core::ptr::null_mut(); SLOTS as usize];
+    let mut n = 0;
+    for slot in 0..stub_ram().slots().min(SLOTS) {
+        if let Some(img) = app_icon(slot).and_then(|(block, dsc, _)| grid_icon(cont, block, dsc, open_app, app_user(slot))) {
+            ours[n] = img;
+            n += 1;
+        }
+    }
+    grid(data, cont, &ours[..n], |i| keep.contains(&i));
+}
+
+/// The grid's container when the stock layout built all its icons, else NULL (then nothing gets created).
+fn grid_container(data: *mut u8) -> Obj {
+    let (objs, cont, count) = unsafe {
+        (*(data.add(G_OBJS) as *const *mut Obj), *(data.add(G_CONT) as *const Obj), *(data.add(G_COUNT) as *const u32))
+    };
+    if objs.is_null() || count != ROWS as u32 { core::ptr::null_mut() } else { cont }
+}
+
+/// An icon like the stock ones on `cont` (none when `cont` is NULL), showing `dsc` from `block` (freed with it),
+/// `click(user)` on a tap. None frees `block`.
+fn grid_icon(cont: Obj, block: *mut u8, dsc: *const ImgDsc, click: extern "C" fn(*mut u8), user: *mut u8) -> Option<Obj> {
+    let img = if cont.is_null() { cont } else { stock!(VIMG_CREATE, fn(Obj) -> Obj)(cont) };
+    if img.is_null() {
+        unsafe { heap::free(RES, block) };
+        return None;
+    }
+    let add_cb = stock!(OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8);
+    add_cb(img, freed, DELETE, block);
+    stock!(VIMG_SET_SRC, fn(Obj, *const ImgDsc) -> ())(img, dsc);
+    stock!(VIMG_SET_PIVOT, fn(Obj, i32, i32) -> ())(img, ICON as i32 / 2, ICON as i32 / 2);
+    add_cb(img, click, SHORT_CLICKED, user);
+    stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ())(img, CLICKABLE);
+    Some(img)
+}
+
+/// Lays the grid out again from the top: `ours`, then the stock icons `keep` takes, in a new icon array (the view's
+/// unload frees it like the stock one); every other stock icon is hidden.
+fn grid(data: *mut u8, cont: Obj, ours: &[Obj], keep: impl Fn(u8) -> bool) {
+    let add_flag = stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ());
+    let old = unsafe { *(data.add(G_OBJS) as *const *mut Obj) };
+    let total = ours.len() + (0..ROWS).filter(|&i| keep(i)).count();
+    // one more for the neighbour the scroll handler reads after a last icon on the left
+    let objs = stock!(STOCK_ALLOC, fn(u32) -> *mut Obj)(4 * (total as u32 + 1));
+    if objs.is_null() {
+        ours.iter().for_each(|&o| add_flag(o, HIDDEN));
+        return;
+    }
+    let (w, pitch, x0, gap) = unsafe {
+        let w = (*(data.add(4) as *const u32) >> 10 & 0x7FF) as i32;
+        let h = (*(data.add(6) as *const u16) >> 5) as i32;
+        (w, h + 0x28, *(data.add(G_X0) as *const i32), *(data.add(G_GAP) as *const i32))
+    };
+    let mut n = 0;
+    let mut place = |o: Obj| {
+        let (x, y) = grid_pos(n as i32, w, pitch, x0, gap);
+        stock!(OBJ_SET_POS, fn(Obj, i32, i32) -> ())(o, x, y);
+        unsafe { *objs.add(n) = o };
+        n += 1;
+    };
+    ours.iter().for_each(|&o| place(o));
+    for i in 0..ROWS {
+        let o = unsafe { *old.add(i.into()) };
+        if keep(i) { place(o) } else { add_flag(o, HIDDEN) }
+    }
+    if n % 3 == 2 {
+        let pad = stock!(OBJ_CREATE, fn(Obj) -> Obj)(cont);
+        if !pad.is_null() {
+            add_flag(pad, HIDDEN);
+        }
+        unsafe { *objs.add(n) = if pad.is_null() { *objs.add(n - 1) } else { pad } };
+    }
+    unsafe {
+        *(data.add(G_OBJS) as *mut *mut Obj) = objs;
+        *(data.add(G_COUNT) as *mut u32) = n as u32;
+    }
+    stock!(STOCK_FREE, fn(*mut Obj) -> ())(old);
+    stock!(OBJ_UPDATE_LAYOUT, fn(Obj) -> ())(cont);
+    // the restored scroll position, within what is left of the grid
+    stock!(OBJ_SCROLL_TO_Y, fn(Obj, i32, u32) -> ())(cont, stock!(OBJ_GET_SCROLL_Y, fn(Obj) -> i32)(cont), 0);
+    stock!(EVENT_SEND, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, core::ptr::null_mut());
+}
+
+fn grid_pos(i: i32, w: i32, pitch: i32, x0: i32, gap: i32) -> (i32, i32) {
+    let y = i / 3 * pitch;
+    match i % 3 {
+        0 => (x0 + w + gap, y),
+        1 => (x0, y + pitch / 2),
+        _ => (x0 + 2 * (w + gap), y + pitch / 2),
+    }
 }
 
 // user data = slot + 1: the loader starts it at LAYOUT instead of showing its menu (as a widget tap, card.rs)

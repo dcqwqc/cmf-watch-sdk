@@ -361,8 +361,8 @@ can't be read back. So the stub answers its own release:
 - Request: `INFO` (`0x90A0`) with slot `STUB_SLOT` = `0xFE`, under the stock session or `K` like every stub frame.
 - Reply (`0xB0A0`): `status` (0) ‖ `STUB_VERSION` (u32 LE) ‖ `LOADER_ABI_MINOR` (u8), 6 bytes. `STUB_VERSION` lives
   in `fw/wp2-core/src/layout.rs`; bump it with every stub change that goes out by OTA. It is not the stub header's
-  `version` (the header format, which `wp2apps firmware` requires to be 1..4; 2 adds the guard's hooks, 3 the
-  procedural widget, image and data source hooks, 4 the wake hook).
+  `version` (the header format, which `wp2apps firmware` requires to be 1..5; 2 adds the guard's hooks, 3 the
+  procedural widget, image and data source hooks, 4 the wake hook, 5 the Grid View layout).
 - An older stub parses `0xFE` as a bad slot and answers `BadRequest` (1): version 1. Stock firmware has no stub and
   doesn't answer at all. One request tells the three apart: no reply, `01`, `00 …`.
 - Host: `install.stub` (`wp2apps list` prints it as `stub`).
@@ -401,6 +401,9 @@ can't be read back. So the stub answers its own release:
   hook on `bl 0x100C286C` at `0x1005E1B0` in the launcher's late-resume (`docs/recon.md`, "Screen wake"): it calls
   the stock and counts `StubRam::wakes`; the widget compares the count on its next 33 ms tick (`wfproc.rs`).
   The loader and the SDK do not read the field. Order: the OTA only.
+- Stub 14 (no ABI bump): Grid View (Settings > App view, the stock "waterfall" style) shows the Custom Apps icon
+  first; a tap opens the loader. Stub header version 5 adds field 20, the layout of the waterfall descriptor
+  (slot `0x101EB190`, stock `0x1005F181`, `docs/recon.md`, "Grid View"). Order: the OTA only.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
@@ -416,7 +419,8 @@ can't be read back. So the stub answers its own release:
   and stub + table exactly `0x4000`: the stub's flash region went from `0x3000` to `0x5000` and `STUB_MAX` from
   `0x4000` to `0x6000` so the next change has room. Both are budgets of our own (the NOR app partition has ≈ 964 KiB
   free after `app.bin`, `docs/recon.md`) Stub 12 with the Watch 3 Pro faces is `0x59E8` bytes: the region went to
-  `0x6000` and `STUB_MAX` to `0x7000`.
+  `0x6000` and `STUB_MAX` to `0x7000`. Stub 14 with Grid View is `0x5CE2` bytes (Cinder's `0x6212`, over the region):
+  the region went to `0x8000` and `STUB_MAX` to `0x9000`.
   The phone's `0x906D` view card carries the id as `u16` LE: `02 00 07 01` is slot 15's page.
 - **Widgets.** `0x40` with `param_id = slot + 1`, so `1..16`.
 - **Loader.** Reads the stub's release from `StubRam.stub_version` behind `version_magic = "WPSV"` (stub 8 sets both
