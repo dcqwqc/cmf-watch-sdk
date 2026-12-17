@@ -160,6 +160,8 @@ jobs:
 
   promote:
     needs: draft
+    # a run from another branch only drafts (for a watch test): fmc-prod deploys from main only
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: fmc-prod
     permissions:
