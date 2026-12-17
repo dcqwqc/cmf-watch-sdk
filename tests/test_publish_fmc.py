@@ -106,5 +106,30 @@ class PromotionVerification(unittest.TestCase):
             self.promote("emulator", "0" * 64)
 
 
+
+class FirstLoaderDraft(unittest.TestCase):
+    def test_live_record_without_image_is_not_read(self):
+        body = b"\0" * 16
+        pkg = bytearray(b"WP2A\0\0\x01" + b"\0" * 0x39)
+        pkg[0x38] = 2
+        pkg[0x30:0x34] = __import__("zlib").crc32(body).to_bytes(4, "little")
+        live = {"id": "live", "image": "", "name": "App Loader", "summary": "", "description": "d", "device": "watch_3_pro",
+                "author": "a", "kind": "loader", "base": "", "stub": 0, "version": "0", "changelog": []}
+        posted = []
+        def call(method, path, token, fields=None, upload=None):
+            if method == "POST":
+                posted.append(fields)
+                return {"id": "draft"}
+            return live
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fmc, "login", return_value="t"), \
+             mock.patch.object(fmc, "call", side_effect=call), mock.patch.object(fmc, "file_of", side_effect=AssertionError), \
+             mock.patch.object(fmc, "live_id", return_value="live"), \
+             mock.patch.dict(os.environ, {"GITHUB_SHA": "abc1234def", "FMC_NOTES": "first"}), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            path = Path(d) / "loader-wp3.wp2app"
+            path.write_bytes(bytes(pkg) + body)
+            fmc.draft("loader", str(path), "wp3")
+        self.assertEqual(posted[0]["kind"], "loader")
+
 if __name__ == "__main__":
     unittest.main()

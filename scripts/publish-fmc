@@ -140,7 +140,9 @@ def draft(what, path, model="wp2"):
         need(data[0x38] == LOADER_MODEL[model], f"loader model byte {data[0x38]}, not {model}'s")
         crc = int.from_bytes(data[0x30:0x34], "little")
         need(crc == zlib.crc32(data[0x40:]), "package body CRC")  # image + relocations
-        need(crc != int.from_bytes(file_of(live, token)[0x30:0x34], "little"), "the live App Loader is this same build")
+        # a model's first loader: the live record has no image yet
+        need(not live["image"] or crc != int.from_bytes(file_of(live, token)[0x30:0x34], "little"),
+             "the live App Loader is this same build")
         version = f"{datetime.date.today()}-{sha7}"
     notes = os.environ.get("FMC_NOTES") or notes_since(kind, tag_of(live, model), model)
     need(notes, f"no release notes: no commits under {' '.join(PATHS[model][kind])} since {tag_of(live, model)}; "
