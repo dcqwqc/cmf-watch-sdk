@@ -75,10 +75,12 @@ mod stock {
     const CACHE_INIT: usize = 0x1018_A4E1; // view_cache_init2(dsc, focus, main)
     const CACHE_DEINIT: usize = 0x1018_A6F1; // view_cache_deinit()
     const SET_DRAG_POS: usize = 0x1018_BFA9; // (id, x, y)
+    const FOCUS_UPDATE: usize = 0x1018_C055; // (node, 0): focuses a shown, on-screen node of a lower order than the focus
     const SHOW: u32 = 2; // UI_CREATE_FLAG_SHOW, as the stack's jump creates a plain view
     // view context: +0 next, +4 entry (id at +0x10), +0x13 order, +0x20 surface
     const ENTRY: usize = 4;
     const ORDER: usize = 0x13;
+    const FOCUSED: usize = 0x15;
     const SURFACE: usize = 0x20;
     // surface: +0x10 graphic buffers [2], +0x18 u8 count, +0x1A u8 the one posted last; graphic buffer: u16 w, h,
     // stride (px), u8 bpp at +6, pixels at +0xC
@@ -234,6 +236,28 @@ mod stock {
         cut(u, top_x, w);
     }
 
+    /// `u.top` takes the focus (its order one below for the view manager's check, back on the next `place`): a view
+    /// without it is painted once when shown and then not again (its surface keeps one buffer), docs/recon.md "Open
+    /// animation".
+    /// True once it has it.
+    pub fn focus(u: &mut Under) -> bool {
+        let v = node(u.top);
+        if v.is_null() {
+            return false;
+        }
+        if unsafe { *v.add(FOCUSED) } != 0 {
+            return true;
+        }
+        let order = unsafe { *v.add(ORDER) };
+        if u.lowered == 0 && order != 0 {
+            unsafe { *v.add(ORDER) = order - 1 };
+            (u.order, u.lowered) = (order, 1);
+        }
+        let update: extern "C" fn(*mut u8, u32) = unsafe { transmute(FOCUS_UPDATE) };
+        update(v, 0);
+        unsafe { *v.add(FOCUSED) != 0 }
+    }
+
     /// The view `id` is in the view manager's list.
     pub fn alive(id: u16) -> bool {
         id != 0 && !node(id).is_null()
@@ -283,7 +307,7 @@ mod stock {
 }
 
 #[cfg(target_os = "none")]
-pub use stock::{alive, close, keep, open, place, settle, stack_top};
+pub use stock::{alive, close, focus, keep, open, place, settle, stack_top};
 
 #[cfg(test)]
 mod tests {

@@ -417,6 +417,13 @@ can't be read back. So the stub answers its own release:
   a quarter of the width, and the dragged view is cut to its circle (`wp2_core::underlay`, `docs/recon.md`, "Back
   swipe: the previous screen underneath"). `StubRam` grows by `swipe_under` (offset 0xC04, 6 bytes). Order: the OTA
   only.
+- Stub 19 (no ABI bump): new screens slide in (`docs/recon.md`, "Open animation"). Stub header version 9 adds field
+  25, `push`: `wp2apps firmware` points the view stack's `bl 0x101891F8` at `0x101893EC` to it; 0 in FMC (the stock
+  jump stays). `StubRam` grows by `open_timer`, `open_at`, `open_state` (0xC14), `open_ready` (0xC15), `open_new`,
+  `open_under`, `opens` (0xC20) and `open_ms` (0xC24, e2e: the slide's length instead of 200 ms; the loader's open
+  reads it too). The loader writes `open_ready = 1` once its view has its first screen up (stub version ≥ 19 only);
+  apps see nothing of it. The loader's own open (an app from the Custom Apps menu) needs no stub. Order: the OTA, then
+  the loader (an older loader leaves `open_ready` unset: the stub waits its 700 ms for view 240).
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

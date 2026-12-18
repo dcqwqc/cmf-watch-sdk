@@ -258,15 +258,16 @@ extern "C" fn draw_text(x: i16, y: i16, text: *const u8, len: usize, c: u16) {
 
 // publishes the dirty box (Release: after the pixels); paused, it stays pending and RESUME redraws everything
 extern "C" fn present() {
-    READY.store(true, Ordering::Release);
     if crate::display::active() {
-        return;
+        return READY.store(true, Ordering::Release);
     }
     ui::count_present();
     if !paused() {
         let b = ui::PENDING.swap(gfx::EMPTY, Ordering::Relaxed);
         let _ = ui::PUBLISHED.fetch_update(Ordering::Release, Ordering::Relaxed, |p| Some(gfx::merge(p, b)));
     }
+    // after the box: the UI thread that sees READY flushes the frame first (main.rs tick)
+    READY.store(true, Ordering::Release);
 }
 
 extern "C" fn next_event(ev: *mut Event, timeout_ms: u32) -> bool {

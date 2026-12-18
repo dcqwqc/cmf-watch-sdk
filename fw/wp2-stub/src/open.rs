@@ -37,8 +37,10 @@ const TICK_MS: u32 = 16;
 pub const SLIDE_MS: u32 = 200;
 // the new view not in the list yet: the push is given up after this (the stock's create failed)
 const CREATE_MS: u32 = 1500;
-// shown off the screen: LVGL draws it on its next refresh; the loader's view waits for its app's first frame
+// shown off the screen: LVGL draws it on its next refresh
 const PAINT_MS: u32 = 48;
+// the loader's view stays hidden until its app's first frame is in it (StubRam open_ready): a view that is not focused
+// is painted once when it is shown and not again before its focus (emulator, docs/recon.md "Open animation")
 const LOADER_MS: u32 = 700;
 
 #[repr(u8)]
@@ -219,7 +221,8 @@ extern "C" fn tick(_timer: *mut u8) {
     let w = width();
     match state(ram) {
         State::Create => {
-            if underlay::alive(new) {
+            let waits = new == LOADER_VIEW && ram.open_ready == 0 && t < LOADER_MS;
+            if underlay::alive(new) && !waits {
                 show(new, w);
                 (ram.open_state, ram.open_at) = (State::Paint as u8, now());
             } else if t >= CREATE_MS {
@@ -227,8 +230,7 @@ extern "C" fn tick(_timer: *mut u8) {
             }
         }
         State::Paint => {
-            let wait = if new == LOADER_VIEW && ram.open_ready == 0 { LOADER_MS } else { PAINT_MS };
-            if t >= wait {
+            if t >= PAINT_MS {
                 (ram.open_state, ram.open_at) = (State::Slide as u8, now());
                 underlay::place(&mut ram.open_under, w, w);
             }
@@ -238,6 +240,9 @@ extern "C" fn tick(_timer: *mut u8) {
             let k = ease(t * 1000 / ms);
             let x = w - w * k / 1000;
             stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(new as u32, x, 0);
+            // on the screen now: the focus, before LVGL draws (a view without it is not drawn again after its first
+            // paint); the old view keeps its order
+            underlay::focus(&mut ram.open_under);
             underlay::place(&mut ram.open_under, x, w);
             if k >= 1000 {
                 ram.opens = ram.opens.wrapping_add(1);

@@ -148,7 +148,13 @@ mod view {
             FOCUS | DEFOCUS => {
                 let m = st();
                 // a DEFOCUS after our SUSPEND is the AOD overlay, not a view over the app: no pause
-                app::DEFOCUSED.store(msg == DEFOCUS && !m.asleep, Ordering::Release);
+                // nor the one the stock sends a view it creates while the stub's open slides it in (stub 19): the old
+                // view keeps the focus until the slide ends, and the app's first frame must show during it
+                #[cfg(not(feature = "wp3"))]
+                let sliding = sliding_in();
+                #[cfg(feature = "wp3")]
+                let sliding = false;
+                app::DEFOCUSED.store(msg == DEFOCUS && !m.asleep && !sliding, Ordering::Release);
                 // the panel is on once the view is focused: a WAKE that went to another view (or never came) must not
                 // keep direct drawing paused. m.asleep stays: the key that woke the panel is still eaten.
                 if msg == FOCUS && crate::display::suspended() {
@@ -485,14 +491,6 @@ mod view {
     extern "C" fn tick(_timer: *mut c_void) {
         crate::lv::tick();
         let m = st();
-        // the stub slides this view in from the stock list once its first screen is up (fw/wp2-stub/src/open.rs)
-        if !m.ready_told && ready() {
-            m.ready_told = true;
-            let ram = crate::plat::stub_ram();
-            if ram.version() >= 19 {
-                ram.open_ready = 1;
-            }
-        }
         let root = crate::lv::root();
         let frame = if root.is_null() { ui::image() } else { root };
         let back = if !app::running() || m.back { swipe::Back::Pop } else { swipe::Back::Menu };
@@ -555,7 +553,24 @@ mod view {
             m.failed = None;
             restore(row);
         }
+        // read before the flush: a frame the app publishes after it waits for the next tick's
+        let up = ready();
         ui::flush(ui::PUBLISHED.swap(wp2_core::gfx::EMPTY, Ordering::Acquire));
+        // the stub slides this view in from the stock list once its first screen is in it (fw/wp2-stub/src/open.rs)
+        if !m.ready_told && up {
+            m.ready_told = true;
+            let ram = crate::plat::stub_ram();
+            if ram.version() >= 19 {
+                ram.open_ready = 1;
+            }
+        }
+    }
+
+    // the stub's open slides this view in (stub 19): it has no focus yet
+    #[cfg(not(feature = "wp3"))]
+    fn sliding_in() -> bool {
+        let ram = crate::plat::stub_ram();
+        ram.version() >= 19 && ram.open_state != 0 && u32::from(ram.open_new) == crate::display::view()
     }
 
     // The stock exempts its own workout views from "return to watch face"; an app gets the same while it runs. Before

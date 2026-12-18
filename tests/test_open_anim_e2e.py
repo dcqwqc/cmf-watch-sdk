@@ -49,11 +49,17 @@ def frames(emu, name, n=6, every=0.3):
     return out
 
 
-def lit_share(frame, x0, x1):
-    """Share of lit pixels in columns x0..x1, rows 120..340."""
+def lit_share(frame, x0, x1, y0=120, y1=340):
+    """Share of lit pixels in columns x0..x1, rows y0..y1."""
     w, _, px = frame
-    xs, ys = range(x0, x1), range(120, 340)
+    xs, ys = range(x0, x1), range(y0, y1)
     return sum(1 for y in ys for x in xs if max(px[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 24) / (len(xs) * len(ys))
+
+
+def both(frame):
+    """The old screen at the left and the new one coming in: lit pixels left of x 90, and in the middle band right of
+    the centre (hello's word, a list's rows)."""
+    return lit_share(frame, 20, 90) > 0.03 and lit_share(frame, 250, 440, 215, 240) > 0.003
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd and gdb)")
@@ -74,8 +80,7 @@ class OpenAnimationTest(unittest.TestCase):
         self.assertEqual(harness.u32(emu, OPENS), opens + 1, f"{name}: no slide")
         self.assertEqual(state(emu), 0)
         # some frame in the middle: the old screen shows left of the new one
-        self.assertTrue(any(lit_share(f, 20, 90) > 0.03 and lit_share(f, 300, 440) > 0.03 for f in shots[1:-1]),
-                        f"{name}: no frame with both screens")
+        self.assertTrue(any(both(f) for f in shots[1:-1]), f"{name}: no frame with both screens")
         print(f"\n{name}: fps {fps(emu, mark)}")
         return shots
 
@@ -138,8 +143,6 @@ class OpenAnimationTest(unittest.TestCase):
             harness.to_app_list(emu, bottom=False)
             shots = self.cinder_slide(emu, "list-hello", 233, harness.APPS_ROW_Y, LIST, LOADER)
             self.assertNotEqual(emu.peek(START + 6, 1), b"\xff", "hello does not run")
-            slid = [f for f in shots if lit_share(f, 20, 90) > 0.03 and lit_share(f, 300, 440) > 0.03]
-            self.assertTrue(slid)
 
             # the button in the middle of it: the clock, and both views gone
             emu.send("c 1", "c 0", pause=4)  # hello ends, back to the list
@@ -174,8 +177,7 @@ class OpenAnimationTest(unittest.TestCase):
                 stretch(emu, 0)
                 emu.sleep(1)
                 self.assertTrue(running(emu), f"{app} did not start")
-                self.assertTrue(any(lit_share(f, 20, 90) > 0.03 and lit_share(f, 300, 440) > 0.03 for f in shots[1:-1]),
-                                f"{app}: no frame with the menu under the app")
+                self.assertTrue(any(both(f) for f in shots[1:-1]), f"{app}: no frame with the menu under the app")
                 print(f"\n{app}: fps {fps(emu, mark)}")
                 self.assertGreater(changed(strip(emu, 120), menu), 0.05, f"{app}: the menu stayed")
 
