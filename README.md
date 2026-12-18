@@ -94,7 +94,7 @@ Nothing gets written to a physical watch without the owner's approval.
 ## Release to FMC
 
 The patched firmware and the App Loader reach users through the [FMC store](https://fmc.tools) (firmware shelf).
-Releases go through `.github/workflows/fmc-release.yml`. A push to `main` that touches `fw/` or `firmwares/` runs its
+Releases go through `.github/workflows/fmc-release.yml`. A push to `main` that touches `fw/`, `firmwares/` or the release itself runs its
 draft job by itself for every model (Watch Pro 2, Watch 3 Pro, Cinder) and kind with something new: a `STUB_VERSION`
 above the live one, a loader other than the live one; the rest is skipped. Promoting is a manual run: Actions → FMC
 release → Run workflow, with `firmware`, `loader` or `both`, the model and an optional store description (markdown,

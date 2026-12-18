@@ -15,7 +15,8 @@ name: FMC release
 on:
   push:
     branches: [main]
-    paths: [fw/**, firmwares/**]  # every release's sources (publish-fmc PATHS)
+    # every release's sources (publish-fmc PATHS) and the release itself
+    paths: [fw/**, firmwares/**, .github/workflows/fmc-release.yml, scripts/publish-fmc]
   workflow_dispatch:
     inputs:
       what:
@@ -45,7 +46,6 @@ jobs:
     env:
       WHAT: ${{ inputs.what || 'both' }}
       MODEL: ${{ inputs.model || 'all' }}
-      FMC_AUTO: ${{ github.event_name == 'push' && '1' || '' }}  # nothing new to release: skipped, not refused
     permissions:
       contents: read
     outputs:
@@ -121,6 +121,7 @@ jobs:
           FMC_LIVE_PATCHED_CINDER: ${{ vars.FMC_LIVE_PATCHED_CINDER }}
           FMC_DESCRIPTION: ${{ inputs.description }}
           FMC_NOTES: ${{ inputs.notes }}
+          FMC_AUTO: ${{ github.event_name == 'push' && '1' || '' }}  # nothing new to release: skipped, not refused
         run: |
           FMC_DESCRIPTION=$(printf '%b' "$FMC_DESCRIPTION")
           FMC_NOTES=$(printf '%b' "$FMC_NOTES")

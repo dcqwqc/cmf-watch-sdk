@@ -138,7 +138,7 @@ class LoaderDraft(unittest.TestCase):
              mock.patch.object(fmc, "call", side_effect=call), \
              mock.patch.object(fmc, "file_of", return_value=bytes(pkg) + body), \
              mock.patch.object(fmc, "live_id", return_value="live"), \
-             mock.patch.dict(os.environ, {"GITHUB_SHA": "abc1234def", "FMC_NOTES": "first", **(env or {})}), \
+             mock.patch.dict(os.environ, {"GITHUB_SHA": "abc1234def", "FMC_NOTES": "first", "FMC_AUTO": "", **(env or {})}), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             path = Path(d) / "loader-wp3.wp2app"
             path.write_bytes(bytes(pkg) + body)
