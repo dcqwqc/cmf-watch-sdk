@@ -30,6 +30,9 @@ STUB_HEADER_V4 = struct.Struct("<4sIIIIIII5I5II")
 STUB_HEADER_V5 = struct.Struct("<4sIIIIIII5I5III")
 # header version 6 adds the emoji pack's font open (fw/wp2-stub/src/emoji.rs, docs/emoji.md)
 STUB_HEADER_V6 = struct.Struct("<4sIIIIIII5I5IIII")
+# header version 7 adds the card list read (fw/wp2-stub/src/card.rs) and the deleted views' proc (view.rs), 0 = none
+STUB_HEADER_V7 = struct.Struct("<4sIIIIIII5I5IIIIII")
+CARDS_READ_CALL, STOCK_PROP_READ = 0x1009B7F8, 0x100E096C
 VIEW_TABLE, VIEW_TABLE_END = 0x100004B8, 0x100013E8
 # 0x101461AC and 0x10055458 hold the same values but bound neighbouring tables (docs/recon.md)
 VIEW_START_LITERALS = (0x1018BC24, 0x1018DF3C)
@@ -129,6 +132,7 @@ STOCK_APPLIST_GRID_LAYOUT = 0x1005F181
 # the stub's entry: {u8 id, u8 size class, u16 state size, u32 scene, u32 tap action, 5 Thumb callbacks}
 WGT_REG = 0x101EFC88
 WGT_ID = 0x40
+WGT_COUNT = 99  # ids 0x00..0x62; the lookup returns NULL above
 WGT_ENTRY = struct.Struct("<BBHII5I")
 # the only stock call that switches the motor on (docs/recon.md); 0x100FB168 and 0x100FB2A8 pass pulse 0
 MOTOR_CALL = 0x100FB398
@@ -288,9 +292,14 @@ def _swap_hook(out: bytearray, at: int, target: int) -> int:
 
 
 def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, reserve: bool = True,
-          weak: int | None = None, label: str | None = None, _verify: bool = True) -> bytes:
+          weak: int | None = None, label: str | None = None, drop_views: tuple[str, ...] = (),
+          keep_widgets: tuple[int, ...] | None = None, _verify: bool = True) -> bytes:
     """motor: stock vibrations at this many permille of their strength; reserve: the loader's heap reservation;
-    weak: a fourth vibration level at this many permille; label: the firmware's name, "<version>-<label>" on the About page (add_label)."""
+    weak: a fourth vibration level at this many permille; label: the firmware's name, "<version>-<label>" on the About page (add_label);
+    drop_views: stock views (by name) whose entry in the stub's copy of the view table gets the stub's gone_view proc,
+    which closes the view again at once (Cinder);
+    keep_widgets: the only stock widgets (wgt_reg ids) cards may show, the other registry slots are cleared (the app
+    widget WGT_ID stays)."""
     if _verify and not hashlib.sha256(app).hexdigest().startswith(STOCK_SHA256_PREFIX):
         raise ValueError("not the stock JX402 1.0.0.73 app.bin (sha256 mismatch)")
     if stub is not None and not reserve:
@@ -307,8 +316,12 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
     if weak is not None:
         end = weak_row(out, weak)
         size = max(size, (end - APP_VBASE - 0x200 + 3) & ~3)
+    if drop_views and stub is None:
+        raise ValueError("drop_views needs the stub (its copy of the view table and gone_view)")
     if stub is not None:
-        add_stub(out, stub)
+        add_stub(out, stub, drop_views)
+    if keep_widgets is not None:
+        drop_widgets(out, keep_widgets)
     out += bytes(-len(out) % 4)
     if label:
         add_label(out, app, label)
@@ -318,18 +331,37 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
     return bytes(out)
 
 
-def add_stub(out: bytearray, stub: bytes) -> None:
+def drop_widgets(out: bytearray, keep: tuple[int, ...]) -> None:
+    """Clears every stock wgt_reg slot not in `keep`: a card skips a widget whose slot is empty ("wgt_reg not
+    found", docs/recon.md "Cinder: deleted stock apps")."""
+    if unknown := set(keep) - set(range(WGT_COUNT)):
+        raise ValueError(f"no stock widget(s) {sorted(unknown)}")
+    for wid in set(range(WGT_COUNT)) - set(keep) - {WGT_ID}:
+        at = WGT_REG + 4 * wid
+        put(out, at, out[at - APP_VBASE:at - APP_VBASE + 4], bytes(4))
+
+
+def view_entries(app: bytes) -> list[tuple[str, bytes]]:
+    """The stock view table as (name, 0x18-byte entry) pairs."""
+    entries = []
+    for at in range(VIEW_TABLE - APP_VBASE, VIEW_TABLE_END - APP_VBASE, 0x18):
+        name = struct.unpack_from("<I", app, at)[0] - APP_VBASE
+        entries.append((app[name:app.index(b"\0", name)].decode(), bytes(app[at:at + 0x18])))
+    return entries
+
+
+def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> None:
     version = struct.unpack_from("<I", stub, 4)[0]
     header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5,
-              6: STUB_HEADER_V6}.get(version, STUB_HEADER)
+              6: STUB_HEADER_V6, 7: STUB_HEADER_V7}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
-    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji = (*rest[5:], 0, 0, 0, 0, 0, 0, 0, 0)[:8]
+    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone = (*rest[5:], *(0,) * 10)[:10]
     base = APP_VBASE + STUB_OFFSET
-    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji)
+    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6, 7) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if widget:
@@ -346,7 +378,14 @@ def add_stub(out: bytearray, stub: bytes) -> None:
     out += stub
     out += bytes(-len(out) % 8)
     table = APP_VBASE + len(out)
-    out += out[VIEW_TABLE - APP_VBASE:VIEW_TABLE_END - APP_VBASE]
+    entries = view_entries(out)
+    if unknown := set(drop_views) - {name for name, _ in entries}:
+        raise ValueError(f"no stock view(s) {sorted(unknown)}")
+    if drop_views and not gone:
+        raise ValueError("drop_views needs a stub with gone_view (header version 7)")
+    # a dropped view keeps its id and name; its proc is the stub's gone_view (no style desc), which closes it again
+    out += b"".join(entry[:4] + struct.pack("<III", gone, 0, 0) + entry[16:] if name in drop_views else entry
+                    for name, entry in entries)
     for view_id in (VIEW_ID, *PAGE_VIEWS):
         out += struct.pack("<IIIIHHHH", view_name, view_proc, 0, 0, view_id, 0x102, 466, 466)
     if len(out) - STUB_OFFSET > STUB_MAX:
@@ -362,6 +401,8 @@ def add_stub(out: bytearray, stub: bytes) -> None:
         put(out, APPLIST_LAYOUT, struct.pack("<I", STOCK_APPLIST_LAYOUT), struct.pack("<I", applist))
     if grid:
         put(out, APPLIST_GRID_LAYOUT, struct.pack("<I", STOCK_APPLIST_GRID_LAYOUT), struct.pack("<I", grid))
+    if cards_read:
+        put(out, CARDS_READ_CALL, thumb_bl(CARDS_READ_CALL, STOCK_PROP_READ), thumb_bl(CARDS_READ_CALL, cards_read & ~1))
     if widget:
         put(out, WGT_REG + 4 * WGT_ID, bytes(4), struct.pack("<I", widget))
     if proc_list:

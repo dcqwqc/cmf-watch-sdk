@@ -126,6 +126,34 @@ pub fn forget(c: &mut Cards, slot: u8) {
     }
 }
 
+/// Drops the widgets and view cards the firmware no longer has (Cinder's deleted stock apps: their wgt_reg slots
+/// are empty, their views are out of the view table), and the cards left empty. The rest keeps its order.
+pub fn prune(c: &mut Cards, widget_ok: impl Fn(u8) -> bool, view_ok: impl Fn(u16) -> bool) {
+    for i in (0..len(c)).rev() {
+        let keep = match view(c, i) {
+            Some(v) => view_ok(v),
+            None => {
+                let e = entry(c, i);
+                let n = usize::from(e[2]).min(4);
+                let mut kept = 0;
+                for k in 0..n {
+                    let (id, param) = (e[3 + 2 * k], e[4 + 2 * k]);
+                    if widget_ok(id) {
+                        (e[3 + 2 * kept], e[4 + 2 * kept]) = (id, param);
+                        kept += 1;
+                    }
+                }
+                e[3 + 2 * kept..ENTRY].fill(0);
+                e[2] = kept as u8;
+                kept > 0
+            }
+        };
+        if !keep {
+            remove(c, i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +209,30 @@ mod tests {
         forget(&mut c, 0);
         assert_eq!(&c[..5], &[WIDGETS, 0, 1, 0x40, 2]);
         assert_eq!(len(&c), 1);
+    }
+
+    #[test]
+    fn prune_drops_what_is_gone() {
+        // the emulator's default list: activity + weather, heart + sleep + SpO2, music + steps + dial, call widgets
+        let mut c = cards(&[
+            &[WIDGETS, 0, 2, 93, 0, 97, 0],
+            &[WIDGETS, 0, 3, 25, 0, 46, 0, 35, 0],
+            &[VIEW, 0, 0x5A, 0],
+            &[WIDGETS, 0, 3, 92, 0, 4, 0, 90, 2],
+            &[VIEW, 0, 0x90, 0],
+            &[WIDGETS, 0, 2, 0x40, 1, 72, 0],
+        ]);
+        prune(&mut c, |id| matches!(id, 25 | 92 | 0x40), |v| v == 0x90);
+        assert_eq!(len(&c), 4);
+        assert_eq!(&c[..ENTRY], &[WIDGETS, 0, 1, 25, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&c[ENTRY..2 * ENTRY], &[WIDGETS, 0, 1, 92, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&c[2 * ENTRY..2 * ENTRY + 4], &[VIEW, 0, 0x90, 0]);
+        assert_eq!(&c[3 * ENTRY..3 * ENTRY + 5], &[WIDGETS, 0, 1, 0x40, 1]);
+        assert!(c[4 * ENTRY..0x60].iter().all(|&b| b == 0));
+        assert_eq!(c[0x60], 1, "wrap byte kept");
+        let all = c;
+        prune(&mut c, |_| true, |_| true);
+        assert_eq!(c, all, "nothing gone, nothing changes");
     }
 
     #[test]

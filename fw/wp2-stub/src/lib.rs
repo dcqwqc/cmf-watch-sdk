@@ -47,6 +47,11 @@ pub struct StubHeader {
     pub applist_grid_layout: extern "C" fn(*mut u8) -> i32,
     /// version 6: replaces `bl fs_open` in the stock emoji font open (emoji.rs)
     pub emoji_open: extern "C" fn(*mut u8, *const u8, u32) -> i32,
+    /// version 7: replaces the card list's property read `bl 0x100E096C` in CardList at 0x1009B7F8 (card.rs); None
+    /// keeps the stock read
+    pub cards_read: Option<extern "C" fn(u32, *mut u8, u32) -> i32>,
+    /// version 7: the proc `wp2apps firmware` gives the views it drops (view.rs); None = drop none
+    pub gone_view: Option<extern "C" fn(u32, u32, *mut c_void) -> i32>,
 }
 
 unsafe impl Sync for StubHeader {}
@@ -54,7 +59,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 6,
+    version: 7,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -74,6 +79,8 @@ pub const HEADER: StubHeader = StubHeader {
     wake: wfproc::wp2_wake,
     applist_grid_layout: applist::wp2_applist_grid,
     emoji_open: emoji::wp2_emoji_open,
+    cards_read: None,
+    gone_view: None,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

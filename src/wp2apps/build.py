@@ -11,7 +11,7 @@ from . import firmware, paths
 
 ELF_DIR = paths.ROOT / "fw/target/thumbv7em-none-eabi/release"
 MODELS = {"wp2": (paths.FIRMWARE, paths.stock_app), "wp3": (paths.FIRMWARE_WP3, paths.stock_app_wp3)}
-KEYS = {"wp2": {"stub", "weak", "motor"}, "wp3": {"stub"}}
+KEYS = {"wp2": {"stub", "weak", "motor", "drop_views", "keep_widgets", "empty_res_e"}, "wp3": {"stub"}}
 
 
 def load(folder: Path) -> dict:
@@ -49,13 +49,15 @@ def build(folder: Path, ota: bool = False, version_code: int | None = None) -> l
             app = firmware.patch_wp3(stock_app(), stub.read_bytes(), label=name)
         else:
             app = firmware.patch(stock_app(), stub.read_bytes(), motor=spec.get("motor"), weak=spec.get("weak"),
-                                 label=name)
+                                 label=name, drop_views=tuple(spec.get("drop_views", ())),
+                                 keep_widgets=tuple(spec["keep_widgets"]) if "keep_widgets" in spec else None)
         (out / f"app-{model}.bin").write_bytes(app)
         built.append(out / f"app-{model}.bin")
         if ota:
             from .cli import ota_image  # ponytail: cli imports this module; the OTA builder lives there
             with tempfile.TemporaryDirectory() as tmp:
-                image_out = ota_image(paths.firmware(image), app, Path(tmp), version_code)
+                image_out = ota_image(paths.firmware(image), app, Path(tmp), version_code,
+                                      empty_res_e=spec.get("empty_res_e", False))
                 (out / f"fw-{model}.bin").write_bytes(image_out.read_bytes())
             built.append(out / f"fw-{model}.bin")
     if not built:

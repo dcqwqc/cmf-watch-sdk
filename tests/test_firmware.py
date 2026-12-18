@@ -1,13 +1,14 @@
 import json
 import lzma
 import os
+import re
 from pathlib import Path
 import struct
 import tempfile
 import unittest
 from unittest import skipUnless
 
-from wp2apps import cli, firmware, paths
+from wp2apps import build, cli, firmware, paths
 
 try:
     STOCK = paths.stock_app()
@@ -34,11 +35,13 @@ BUILT_STUB = paths.ROOT / "target/wp2-stub.bin"
 
 def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0x1025A100, applist=0, widget=0,
               entry=None, guard=None, types=None,
-              proc_list=None, image_cf=None, image_unpack=None, source=None, wake=None, grid=None):
+              proc_list=None, image_cf=None, image_unpack=None, source=None, wake=None, grid=None, cards_read=None,
+              gone=None):
     """entry: a widget registry entry placed at WIDGET_AT; guard: a header version 2 with those five hooks; types: a
     header version 3 with that procedural widget table, placed at TYPES_AT; proc_list: its image list hook;
     image_cf, image_unpack: the image loader's hooks; source: the data source hook; wake: a header version 4 with the
-    late-resume hook; grid: a header version 5 with the Grid View layout."""
+    late-resume hook; grid: a header version 5 with the Grid View layout; cards_read, gone: a header version 6 with the
+    card list read and the deleted views' proc (0 = none)."""
     fields = (boot, ble, view_proc, view_name, applist, widget)
     version = 1
     if guard is not None or types is not None:
@@ -47,9 +50,11 @@ def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0
         fields, version = fields + (TYPES_AT, proc_list or 0, image_cf or 0, image_unpack or 0, source or 0), 3
     if wake is not None:
         fields, version = fields + (wake,), 4
-    if grid is not None:
+    if grid is not None or cards_read is not None or gone is not None:
         fields += ((SKIP,) * 5 + (0,) * 5 + (0,))[len(fields) - 6:]
-        fields, version = fields + (grid,), 5
+        fields, version = fields + (grid or 0,), 5
+    if cards_read is not None or gone is not None:
+        fields, version = fields + (cards_read or 0, gone or 0), 6
     stub = bytearray(b"WP2S" + struct.pack(f"<I{len(fields)}I", version, *fields) + bytes(0x100 if types is None else 0x200))
     if types is not None:
         at = TYPES_AT - 0x1025A080
@@ -262,6 +267,55 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", base, desc + 0xC)[0], 0x1005F181)
         diff = {i & ~3 for i in range(0x200, 0x25A080) if out[i] != base[i]}
         self.assertEqual(diff, {desc + 0xC})
+
+    @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
+    def test_drop_views_and_widgets(self):
+        cinder = build.load(paths.ROOT / "firmwares/cinder")["wp2"]
+        drop, keep = tuple(cinder["drop_views"]), tuple(cinder["keep_widgets"])
+        out = firmware.patch(STOCK, fake_stub(cards_read=0x1025A0C1, gone=0x1025A0E1), drop_views=drop,
+                             keep_widgets=keep)
+        base = firmware.patch(STOCK, fake_stub(cards_read=0, gone=0))
+        call = firmware.CARDS_READ_CALL - 0x10000000
+        self.assertEqual(out[call:call + 4], firmware.thumb_bl(firmware.CARDS_READ_CALL, 0x1025A0C0))
+        self.assertEqual(base[call:call + 4], firmware.thumb_bl(firmware.CARDS_READ_CALL, firmware.STOCK_PROP_READ))
+
+        def table(app):
+            start, end = (struct.unpack_from("<I", app, lit - 0x10000000)[0] - 0x10000000
+                          for lit in (firmware.VIEW_START_LITERALS[0], firmware.VIEW_END_LITERALS[0]))
+            return [(app[(n := struct.unpack_from("<I", app, at)[0] - 0x10000000):app.index(b"\0", n)].decode(),
+                     app[at:at + 0x18]) for at in range(start, end, 0x18)]
+        ours, stock = table(out), table(base)
+        self.assertEqual([n for n, _ in ours], [n for n, _ in stock], "every view keeps its entry")
+        for (name, new), (_, old) in zip(ours, stock):
+            if name in drop:  # name, gone_view, no desc, id and size as before
+                self.assertEqual(new, old[:4] + struct.pack("<III", 0x1025A0E1, 0, 0) + old[16:], name)
+            else:
+                self.assertEqual(new, old, name)
+        self.assertEqual(sum(n in drop for n, _ in ours), len(drop))
+        slots = [struct.unpack_from("<I", out, firmware.WGT_REG - 0x10000000 + 4 * i)[0]
+                 for i in range(firmware.WGT_COUNT)]
+        stock = [struct.unpack_from("<I", base, firmware.WGT_REG - 0x10000000 + 4 * i)[0]
+                 for i in range(firmware.WGT_COUNT)]
+        self.assertEqual([i for i, p in enumerate(slots) if p], [i for i in keep if stock[i]])
+        with self.assertRaisesRegex(ValueError, "no stock view"):
+            firmware.patch(STOCK, fake_stub(gone=0x1025A0E1), drop_views=("nope_view",))
+        with self.assertRaisesRegex(ValueError, "gone_view"):
+            firmware.patch(STOCK, fake_stub(), drop_views=drop)
+        with self.assertRaisesRegex(ValueError, "needs the stub"):
+            firmware.patch(STOCK, drop_views=drop)
+
+    @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
+    def test_ota_image_empty_res_e(self):
+        app = firmware.patch(STOCK, fake_stub())
+        with tempfile.TemporaryDirectory() as tmp:
+            image = cli.ota_image(paths.firmware(), app, Path(tmp), empty_res_e=True)
+            paths.fwkit("verify", image)
+            paths.fwkit("unpack", image, Path(tmp) / "u")
+            self.assertEqual((Path(tmp) / "u/raw/res_e.bin.bin").read_bytes(), cli.EMPTY_SDFS)
+            xml = (Path(tmp) / "u/ota.xml").read_text()
+            self.assertIn("<file_name>res_e.bin</file_name>\n\t\t<file_size>0x60</file_size>", xml)
+            self.assertRegex(xml, re.compile(r"res_e\.bin</file_name>(?:(?!</partition>).)*<version>0x6</version>", re.S))
+            self.assertEqual(paths.app_from(image), app)
 
     def test_motor_hook_encoding(self):
         # llvm-objdump of movw r12, #358; mul r3, r3, r12; lsrs r3, r3, #10; b.w 0x100FB4B4 at 0x10259F00

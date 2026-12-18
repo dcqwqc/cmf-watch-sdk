@@ -1141,3 +1141,40 @@ emulator: `GETVERSION:1.0.1.77-fmc`). Emulator (virtual BLE only): both models s
 | Stand-in | `FUN_10185BBC(font, 0x56D7, 0x1F53E)` after the open: text font stand-in U+56D7, emoji stand-in U+1F53E loaded into the cache (`FUN_10182C70`); a font without it logs `wrong default emoji code, not found` and its first glyph stands in | high (emulator) |
 | When | once at boot (UART `open bitmap emoji font failed` at ~4.5 s when the file is missing; the font then has no emoji, nothing else fails) | high (emulator) |
 | Emulator | stock `emoji28.font` in the fixtures: 52 entries, 141 248 B, first `0x1F3BE`. A 54-entry font on `/NAND:/` opens after a reboot and the reader returns its pixels byte for byte (2026-12-17). A hand-made message popup (`FUN_100C45A4` + `msgbox_cache_popup(0x105)`) trips the virtual watchdog, with or without emoji; glyph pixels in the cache are not 64-byte aligned (`0x4006C020` stop) | high |
+
+## Cinder: deleted stock apps
+
+Cinder (firmwares/cinder) hides the stock app list rows outside `KEEP` (2 Heart Rate, 12 Music, 23 Find My Phone,
+24 Settings) and deletes those apps: their views, their widgets and the Exercise videos. Static work on the stock
+1.0.0.73 `app.bin` (capstone), checked in the emulator (`tests/test_cinder_delete_e2e.py`). The code of the deleted
+apps stays in `app.bin`; nothing can reach it.
+
+| Item | Finding | Confidence |
+|---|---|---|
+| Row targets | `0x101EAF40` `{icon, label, target}`: a target ≤ `0xF4` is a view id, above it a launch function. Functions: row 1 opens `0x6D`/`0x6E` (Exercise records), 2 `0x101D7EF8(…, 0xB2)` app_heart, 4 `(…, 0xE8)` vitality data, 5 `(…, 0x79)` activity, 6 `(…, 0xE9)` sleep data, 7 `OPEN_VIEW(0x9B)` stress, 8 `0xDA`/`0xD9` cycles, 9 `0xEB` world clock connect, 14 `(…, 0x5A)` weather. `drop_views` in firmware.toml names every view of rows 0, 1, 3–11, 13–22 (72 views) | high (static) |
+| Missing view entry | with the entry taken out of the table, `OPEN_VIEW` refuses cleanly (`view(106) entry not registered`, returns −1), but the launch function `0x101D7EF8` (rows, widget taps) jumps the stack to the missing id (`jump 16 -> 233`): the face loses focus and touch does nothing until the crown resets to the clock. So the entries stay | high (emulator) |
+| `gone_view` (stub header 6) | a dropped entry keeps its id and name, its proc becomes the stub's `view::wp2_gone_view` (desc 0): at PRELOAD it starts a one-shot `lv_timer` on the stock pop `0x101897FD` and returns 0. Both paths come back where they started within a tick: `jump 16 -> 106`, `jump 106 -> 16`; `jump 16 -> 233`, `jump 233 -> 16` (launch function called on `ui_service`) | high (emulator) |
+| Other openers | a scan for `movs r0/r1, #id` before `OPEN_VIEW`/jump/`0x101D7EF8` finds the jumps to dropped ids (`0x45`, `0xD9`, `0xDE`) only inside dropped views' own code; `OPEN_VIEW(0xCD)` at `0x1005DCB0` is the launcher's side-key shortcut (Calculator); `OPEN_VIEW(0x6A)` at `0x1006C926` opens the Exercise list from outside. 22 call sites load the id another way (tables, presenters): `gone_view` covers them as well | medium (static) |
+| Widgets | `wgt_reg` slots of deleted apps (`keep_widgets` leaves `0x00`, `0x19`–`0x1E` heart rate, `0x44`–`0x47`, `0x5C` music) are cleared. A card then draws a red placeholder with the id for each (`wgt_reg not found, wgt_id:46`), so the list itself is pruned: the stub replaces CardList's read of property 0x2F (`bl 0x100E096C` at `0x1009B7F8`) with `card::wp2_cards_read`, which drops widgets whose slot is empty and view cards whose view is missing or has `gone_view` (`wp2_core::cards::prune`), then empty cards. The emulator's default list (`93,97 | 25,46,35 | 92,4,90/2 | 72,81,83`) becomes heart rate alone and the music tile alone (`CardList: 208 209`) | high (emulator) |
+| Widget tap actions | ids 1–24 activity views, 25–30 app_heart (`0x101D7EF8`), 31–36 SpO2 `0x73`, 37–42 stress `0x9B`, 43–48 sleep `0xE9`, 49–53 and 97–98 weather `0x5A`, 54–58 timer `0x63`, 59–62 breathing `0x8C`, 63, 65–67 stopwatch `0x1C`, 68–71 no action, 72–86 phone call views, 87–91 Exercise `0x6B`, 92 music `0x90`, 93 activity `0x79`, 94 vitality `0xE8`, 95–96 cycles `0xDA` | high (static) |
+| `/NAND:E` | the only path on it is `"/NAND:E/%d.ajs"` (`0x10218005`), read from three places between `sport_prepartion_view`'s desc and `sport_prompt_sel_view`'s (Exercise preparation, a dropped view); the other `"/NAND:E"` reference is the mount table (`0x101DF778`) | high (static) |
+| Empty res_e | `ota-image --empty-res-e` (firmware.toml `empty_res_e`): res_e is a 64-byte SDFS with no files, byte for byte the empty SDFS the stock fixture NAND holds at `0x5BE9000` (`"sdfs.bin"`, count 0, size `0x40`). ota.xml: `file_size` the stored bytes, `orig_size` 64, `checksum` CRC32 of the raw bytes (as the stock: `0xA8749CF2` is the CRC of the unpacked res_e), `version` 5 → 6. The image is 17.7 MB instead of 56.9 MB; `fwkit verify` ok | high (static) |
+| OTA decides per file | `0x1015A480` compares each file's version (`+0x1C`) and CRC (`+0x21`) with the watch's `ota_cfg` record: different in either → the file is written (`file %s need upgrade`), equal → `same file %s,needn't do upgrade`. Equality, not "newer": going back to FMC or stock (res_e version 5, its CRC) rewrites the videos | medium (static) |
+| Empty res_e on a watch | not tried: the emulator's OTA transport sends only TEMP.bin. A mount of an empty SDFS is what the stock already does for its empty partition | low |
+
+Background features of the deleted apps (static, recon only): their popups are msgboxes in `notify_cont`
+(`*_MSGBOX_ID` strings `0x10227511…`): `SEDENTARY`, `DRINK`, `GOAL_COMPLETE`, `SPORT_DETECTION`
+(`sport_detection_msgbox_handler`), `SPORT_TARGET`, `FEMALE_HEALTH`, `ALARM_CLOCK` (`alarm_clock_msgbox_handler`),
+`SPO2_WARNING`, `HR_WARNING`. Sedentary and drink reminders run from phone settings (`time_sedentary_ability`,
+`drink_water_ability`, set over BLE with `linkFlag`); auto workout detection has its own switch (property read
+`sport_detection_sw`, Settings `sport_detection_switch_view`). A popup's button that opens a deleted app now lands on
+`gone_view` and comes back; the popup itself still shows. The sleep and activity algorithms (`algo_sedentary_*`,
+`algo_sleep_*`) keep running from the sensors; nothing on the watch shows their data any more. Turning these off
+needs their settings written (not done).
+
+Space (recon only): the OTA writes only partitions the watch's own table has (`cannt found part entry for file_id`,
+`file size > part max file size`); the table (NOR `0x1010…`: res_e 64 MB NAND at `0x2480000`, udisk 10 MB the
+writable `/NAND:`, res_a 10 MB, font 12 MB, res_b 8 MB, fw0_temp 3.5 MB) is not in the OTA image. Giving res_e's
+64 MB to apps means rewriting that table from code on the watch and reformatting udisk (installed apps lost), with
+a brick risk if it goes wrong. A safer use of the freed area: res_e stays read-only but carries an SDFS of our own
+(preinstalled apps or assets) written by the OTA as above.

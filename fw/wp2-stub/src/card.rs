@@ -5,6 +5,7 @@
 // slot N - 1 with its widget record (docs/app-guide.md, "Widget").
 use core::mem::transmute;
 use core::ptr::null_mut;
+use wp2_core::cards::{prune, Cards, BYTES as CARDS_BYTES};
 use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
 use wp2_core::layout::{slot_path, stub_ram, widget_path, WIDGET_REC, WIDGET_TITLE};
@@ -67,6 +68,13 @@ const TEXT: &[u8] = b"Apps\0";
 const PAD: i32 = (H - ICON as i32) / 2;
 
 type Obj = *mut u8;
+
+/// ux2sys property read (id, buf, len), CardList's read of the card list 0x2F
+const PROP_READ: u32 = 0x100E096D;
+/// a view id's view table entry, NULL if the table has none (FUN_1018bc04, docs/recon.md "view table bounds")
+const VIEW_FIND: u32 = 0x1018BC05;
+/// a widget id's wgt_reg entry, NULL for an empty slot or an id past the table (docs/recon.md "Widget cards")
+const WGT_FIND: u32 = 0x1009B79D;
 
 macro_rules! stock {
     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
@@ -346,4 +354,21 @@ extern "C" fn focus(_ctx: *mut Ctx, _on: u32) -> i32 {
 
 extern "C" fn reload(_ctx: *mut Ctx, _arg: u32) -> i32 {
     0
+}
+
+/// `cards_read` (header version 7, a firmware with deleted stock apps: Cinder): the stock read of the card list,
+/// then the widgets whose registry slot is empty and the view cards whose view is missing or deleted (gone_view) are
+/// dropped, so the pager
+/// neither draws a stock placeholder nor stops at a page it cannot open (docs/recon.md "Cinder: deleted stock apps").
+pub extern "C" fn wp2_cards_read(prop: u32, buf: *mut u8, len: u32) -> i32 {
+    let rc = stock!(PROP_READ, fn(u32, *mut u8, u32) -> i32)(prop, buf, len);
+    if len as usize == CARDS_BYTES {
+        let cards = unsafe { &mut *(buf as *mut Cards) };
+        prune(cards, |id| !stock!(WGT_FIND, fn(u32) -> *const u8)(id.into()).is_null(), |view| {
+            // a deleted view keeps its entry with gone_view as the proc (view table entry +4)
+            let e = stock!(VIEW_FIND, fn(u32) -> *const u32)(view.into());
+            !e.is_null() && unsafe { e.add(1).read() } as usize != crate::view::wp2_gone_view as usize
+        });
+    }
+    rc
 }

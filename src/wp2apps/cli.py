@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -82,7 +83,8 @@ def cmd_ota_image(args):
     if app[0x200:0x400] != stock[0x200:0x400]:
         raise ValueError(f"the app.bin is not built from {name.name}; check --model")
     with tempfile.TemporaryDirectory() as tmp:
-        built = ota_image(paths.firmware(name), app, Path(tmp), args.version_code, temp_only=args.temp_only)
+        built = ota_image(paths.firmware(name), app, Path(tmp), args.version_code, temp_only=args.temp_only,
+                          empty_res_e=args.empty_res_e)
         if paths.app_from(built) != app:
             raise ValueError("the rebuilt image does not carry this app.bin")
         print(paths.fwkit("verify", built).strip())
@@ -99,8 +101,15 @@ def _edit_xml(path: Path, file_name: str | None = None, **fields: int) -> None:
     path.write_bytes(firmware.ota_xml_set(path.read_bytes().decode(), file_name, **fields).encode())
 
 
-def ota_image(image: Path, app: bytes, tmp: Path, version_code: int | None = None, temp_only: bool = False) -> Path:
-    """`image` with app.bin inside TEMP.bin (outer AOTA -> TEMP.bin -> app.bin) replaced by `app`."""
+# an SDFS with no files, as the stock writes one (header "sdfs.bin", count 0, size 0x40)
+EMPTY_SDFS = b"sdfs.bin".ljust(16, b"\0") + struct.pack("<I", 0x40).ljust(0x30, b"\0")
+
+
+def ota_image(image: Path, app: bytes, tmp: Path, version_code: int | None = None, temp_only: bool = False,
+              empty_res_e: bool = False) -> Path:
+    """`image` with app.bin inside TEMP.bin (outer AOTA -> TEMP.bin -> app.bin) replaced by `app`. empty_res_e: res_e
+    (only Exercise reads /NAND:E) is an empty SDFS with the next partition version; the watch rewrites a partition
+    whose version or CRC differs from what it holds (docs/recon.md "Cinder: deleted stock apps")."""
     outer, inner, temp, out = tmp / "outer", tmp / "inner", tmp / "TEMP.bin", tmp / "out.bin"
     paths.fwkit("unpack", image, outer)
     paths.fwkit("unpack", "--no-raw", outer / "raw/TEMP.bin.bin", inner)
@@ -113,6 +122,15 @@ def ota_image(image: Path, app: bytes, tmp: Path, version_code: int | None = Non
     _edit_xml(outer / "ota.xml", "TEMP.bin", file_size=len(stored), orig_size=len(stored), checksum=zlib.crc32(stored))
     if version_code is not None:
         _edit_xml(outer / "ota.xml", version_code=version_code)
+    if empty_res_e:
+        stored = firmware.xz_chunks(EMPTY_SDFS)
+        (outer / "parts/res_e.bin.part").write_bytes(stored)
+        xml = (outer / "ota.xml").read_text()
+        block = re.search(r"<partition>(?:(?!</partition>).)*<file_name>res_e\.bin</file_name>.*?</partition>", xml, re.S)
+        version = int(re.search(r"<version>([^<]*)</version>", block.group()).group(1), 0)
+        # the raw size and CRC: the stock describes resource partitions by their unpacked bytes
+        _edit_xml(outer / "ota.xml", "res_e.bin", file_size=len(stored), orig_size=len(EMPTY_SDFS),
+                  checksum=zlib.crc32(EMPTY_SDFS), version=version + 1)
     if temp_only:  # what `cmf-watch-utils emu ota` sends: entries ota.xml + TEMP.bin, no AGPS trailer
         hdr = bytearray((outer / "hdr.bin").read_bytes())
         if hdr[0x220:0x228] != b"TEMP.bin":
@@ -421,6 +439,8 @@ def parser():
     ota.add_argument("--output", type=Path, required=True)
     ota.add_argument("--version-code", type=lambda v: int(v, 0), metavar="N",
                      help="ota.xml version_code (stock 0x10000)")
+    ota.add_argument("--empty-res-e", action="store_true",
+                     help="res_e (the Exercise videos, /NAND:E) as an empty SDFS: the watch rewrites it (Cinder)")
     ota.add_argument("--temp-only", action="store_true",
                      help="only TEMP.bin (app + sdfs), no resources or AGPS trailer: the emulator's OTA transport")
     ota.set_defaults(handler=cmd_ota_image)

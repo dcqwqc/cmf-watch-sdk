@@ -11,6 +11,25 @@ const REFUSE: i32 = -2;
 
 type Proc = extern "C" fn(u32, u32, *mut c_void) -> i32;
 
+const VIEW_POP: u32 = 0x1018_97FD;
+/// lv_timer_t repeat_count (docs/recon-lvgl.md)
+const REPEAT_COUNT: usize = 0x10;
+
+/// `gone_view` (header version 7): the proc of every stock view a firmware deleted (firmware.toml drop_views). A
+/// stock path that still opens one (a launch function's jump, a popup's button) gets a view that is never laid out
+/// and pops itself on the next LVGL tick, back to where it came from (docs/recon.md "Cinder: deleted stock apps").
+pub extern "C" fn wp2_gone_view(_view_id: u32, msg: u32, _data: *mut c_void) -> i32 {
+    if msg == PRELOAD {
+        let create: extern "C" fn(u32, u32, *mut c_void) -> *mut u8 =
+            unsafe { core::mem::transmute(wp2_core::stock::LV_TIMER_CREATE as usize) };
+        let t = create(VIEW_POP, 0, core::ptr::null_mut());
+        if !t.is_null() {
+            unsafe { (t.add(REPEAT_COUNT) as *mut i32).write(1) };
+        }
+    }
+    0
+}
+
 pub extern "C" fn wp2_view_proc(view_id: u32, msg: u32, data: *mut c_void) -> i32 {
     let ram = stub_ram();
     ram.trace[ram.trace_head as usize % ram.trace.len()] = (msg << 16) | view_id;

@@ -4,3 +4,49 @@
 [wp2]
 stub = "cinder-wp2-stub"  # firmwares/cinder/wp2-stub
 weak = 350                # Settings > Vibration: "Weak" at 35 %
+# The views of the stock apps Cinder deletes (every app list row outside KEEP): left out of the view table, so no
+# row, widget card, shortcut or popup can open them (docs/recon.md "Cinder: deleted stock apps").
+drop_views = [
+    # 0 Exercise, 1 Exercise Records
+    "sportlist_view", "sport_prepartion_view", "sport_report_view", "sport_record_view", "sport_unrecorded",
+    "sport_setlist_object_view", "sport_setdistance_view", "sport_settime_view", "sport_setcalu_view",
+    "sport_details_note_view",
+    # 3 Blood Oxygen
+    "bloodoxygen", "blood_oxygen_note_view",
+    # 4 Active Score
+    "vitality_view", "vitality_details_view", "vitality_info_view", "vitality_data_view",
+    # 5 Activity
+    "activity_record_view", "appactivity_record_view", "activity_record_one_view", "activity_record_calories_view",
+    "activity_record_strenght_view", "activity_record_stands_view", "activity_record_steps_view", "act_note_info_view",
+    # 6 Sleep
+    "sleep_view", "sleepdetails_view", "sleep_data_view",
+    # 7 Stress
+    "pressure_view", "pressure_ratio_view", "pressure_detecting_view", "pressure_war_view", "pressure_note_view",
+    # 8 Cycles
+    "female_guide_view", "female_main_view",
+    # 9 World clock
+    "world_clock_view", "world_clock_setting_view", "world_clock_details_view", "world_clock_connect_view",
+    # 10 Reminder
+    "todo_list_view", "todo_type_list2_view", "todo_type_list_view", "todo_type_detail2_view", "todo_type_detail_view",
+    "todo_no_message_view",
+    # 11 Phone Call (the incoming call box is a popup, not one of these)
+    "call_tag_view", "call_dial_view", "call_contacts_view", "call_records_view",
+    # 13 Camera Remote
+    "photograph_view",
+    # 14 Weather
+    "weather_main_view", "weather_sub_view", "weather_sub2_view", "weather_sub3_view",
+    # 15 Breathing
+    "breath_view", "breath_set_view", "breath_training_view", "breath_result_view",
+    # 16 Voice Assistant
+    "voice_assistant_view", "chatgpt_view", "chatgpt_deal_view",
+    # 17 Stopwatch, 18 Timers, 19 Alarms, 20 Calculator, 21 Calendar, 22 Flashlight
+    "stopwatch_view", "timer_home_view", "timer_customize_view", "timer_running_view",
+    "alarm_clock_view", "alarm_clock_edit_view", "alarm_reedit_view", "alarm_clock_edit_time_view",
+    "alarm_clock_edit_repeat_view", "calc_view", "calendar_view", "flash_light_view",
+]
+# The only stock widgets cards still show (docs/recon.md "Widget cards"): 0x19..0x1E heart rate, 0x5C music and
+# 0x00, 0x44..0x47 (no tap action). The others open deleted apps; their registry slots are cleared.
+keep_widgets = [0x00, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x44, 0x45, 0x46, 0x47, 0x5C]
+# res_e (19 Exercise videos, 59 MB, read only by the deleted Exercise views) goes out as an empty SDFS, so the watch
+# overwrites it. The release workflow passes the same as `ota-image --empty-res-e`.
+empty_res_e = true

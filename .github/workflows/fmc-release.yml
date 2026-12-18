@@ -103,8 +103,9 @@ jobs:
           uv run --locked wp2apps ota-image --app target/app-wp2.bin --output target/fw-wp2.bin --version-code $((0x10000 + stub))
           if [ "$MODEL" = cinder ] || [ "$MODEL" = all ]; then
             scripts/build-fw cinder
+            # --empty-res-e: firmwares/cinder/firmware.toml empty_res_e (the Exercise videos go)
             uv run --locked wp2apps ota-image --app target/cinder/app-wp2.bin --output target/fw-cinder.bin \
-              --version-code $((0x10000 + stub))
+              --version-code $((0x10000 + stub)) --empty-res-e
           fi
           if [ "$MODEL" = wp3 ] || [ "$MODEL" = both ] || [ "$MODEL" = all ]; then
             test -f target/app-wp3.bin  # build-fw skips it without the 3 Pro stock image

@@ -25,6 +25,9 @@ out = "target"           # optional; default target/<name>/
 stub = "fmc-wp2-stub"    # cargo package of the stub binary
 weak = 350               # optional: a fourth vibration level, permille
 motor = 700              # optional: stock vibrations at this share
+drop_views = ["calc_view"]  # optional: stock views (by name) that close themselves at once (needs gone_view)
+keep_widgets = [0x19]    # optional: the only stock widgets (wgt_reg ids) left; the other slots are cleared
+empty_res_e = true       # optional, with --ota: res_e (Exercise videos) as an empty SDFS, so the watch erases it
 
 [wp3]                    # Watch 3 Pro, stock 1.0.1.77
 stub = "fmc-wp3-stub"
@@ -61,6 +64,16 @@ repository's `Cargo.toml`, so `firmwares/*/wp2-stub` and `firmwares/*/wp3-stub` 
    Code more than one firmware needs goes into `fw/wp2-stub`, not next to the firmware.
 3. A patch to the stock image outside the stub goes into `src/wp2apps/firmware.py` (core) and gets a key in
    `firmware.toml` (`build.KEYS`).
+
+## Deleted stock apps (Cinder)
+
+Cinder hides the stock rows outside `KEEP` and deletes those apps: `drop_views` gives every view of a deleted app the
+stub's `gone_view` proc (header version 6, `view::wp2_gone_view`), which pops the view again at once whatever opened
+it (a launch function, a popup, a shortcut); `keep_widgets` clears the registry slots of their widgets; and the
+stub's `cards_read` (`card::wp2_cards_read`) drops those widgets and the view cards of deleted views as the pager
+reads the card list, so no placeholder and no dead page shows. `empty_res_e` ships res_e as an empty SDFS (the release workflow: `ota-image --empty-res-e`): the OTA image
+is 18 MB instead of 57 MB and the watch overwrites the 59 MB of Exercise videos. The code of the deleted apps stays in
+`app.bin`, unreachable. Findings: docs/recon.md "Cinder: deleted stock apps".
 
 ## Stock app list
 
