@@ -35,13 +35,13 @@ BUILT_STUB = paths.ROOT / "target/wp2-stub.bin"
 
 def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0x1025A100, applist=0, widget=0,
               entry=None, guard=None, types=None,
-              proc_list=None, image_cf=None, image_unpack=None, source=None, wake=None, grid=None, cards_read=None,
-              gone=None):
+              proc_list=None, image_cf=None, image_unpack=None, source=None, wake=None, grid=None, emoji=None,
+              cards_read=None, gone=None):
     """entry: a widget registry entry placed at WIDGET_AT; guard: a header version 2 with those five hooks; types: a
     header version 3 with that procedural widget table, placed at TYPES_AT; proc_list: its image list hook;
     image_cf, image_unpack: the image loader's hooks; source: the data source hook; wake: a header version 4 with the
-    late-resume hook; grid: a header version 5 with the Grid View layout; cards_read, gone: a header version 6 with the
-    card list read and the deleted views' proc (0 = none)."""
+    late-resume hook; grid: a header version 5 with the Grid View layout; emoji: a header version 6 with the emoji font
+    open; cards_read, gone: a header version 7 with the card list read and the deleted views' proc (0 = none)."""
     fields = (boot, ble, view_proc, view_name, applist, widget)
     version = 1
     if guard is not None or types is not None:
@@ -50,11 +50,14 @@ def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0
         fields, version = fields + (TYPES_AT, proc_list or 0, image_cf or 0, image_unpack or 0, source or 0), 3
     if wake is not None:
         fields, version = fields + (wake,), 4
-    if grid is not None or cards_read is not None or gone is not None:
+    later = (emoji, cards_read, gone)
+    if grid is not None or any(p is not None for p in later):
         fields += ((SKIP,) * 5 + (0,) * 5 + (0,))[len(fields) - 6:]
         fields, version = fields + (grid or 0,), 5
+    if any(p is not None for p in later):
+        fields, version = fields + (emoji or 0,), 6
     if cards_read is not None or gone is not None:
-        fields, version = fields + (cards_read or 0, gone or 0), 6
+        fields, version = fields + (cards_read or 0, gone or 0), 7
     stub = bytearray(b"WP2S" + struct.pack(f"<I{len(fields)}I", version, *fields) + bytes(0x100 if types is None else 0x200))
     if types is not None:
         at = TYPES_AT - 0x1025A080

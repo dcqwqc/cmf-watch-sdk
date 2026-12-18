@@ -68,7 +68,7 @@ repository's `Cargo.toml`, so `firmwares/*/wp2-stub` and `firmwares/*/wp3-stub` 
 ## Deleted stock apps (Cinder)
 
 Cinder hides the stock rows outside `KEEP` and deletes those apps: `drop_views` gives every view of a deleted app the
-stub's `gone_view` proc (header version 6, `view::wp2_gone_view`), which pops the view again at once whatever opened
+stub's `gone_view` proc (header version 7, `view::wp2_gone_view`), which pops the view again at once whatever opened
 it (a launch function, a popup, a shortcut); `keep_widgets` clears the registry slots of their widgets; and the
 stub's `cards_read` (`card::wp2_cards_read`) drops those widgets and the view cards of deleted views as the pager
 reads the card list, so no placeholder and no dead page shows. `empty_res_e` ships res_e as an empty SDFS (the release workflow: `ota-image --empty-res-e`): the OTA image

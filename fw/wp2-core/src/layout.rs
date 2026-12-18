@@ -30,7 +30,9 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 14 = Grid View: the Custom Apps icon first in the stock app list's grid style (applist.rs); stub header version 5
 // 15 = emoji pack: BEGIN/DELETE of EMOJI_SLOT, the stock text font draws its emoji from M.pkg (docs/emoji.md);
 //      stub header version 6
-pub const STUB_VERSION: u32 = 15;
+// 16 = a firmware can delete stock apps (Cinder): their views close themselves (view.rs gone_view), the card list
+//      drops their widgets and pages (card.rs cards_read); stub header version 7
+pub const STUB_VERSION: u32 = 16;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)

@@ -405,6 +405,10 @@ can't be read back. So the stub answers its own release:
 - Stub 14 (no ABI bump): Grid View (Settings > App view, the stock "waterfall" style) shows the Custom Apps icon
   first; a tap opens the loader. Stub header version 5 adds field 20, the layout of the waterfall descriptor
   (slot `0x101EB190`, stock `0x1005F181`, `docs/recon.md`, "Grid View"). Order: the OTA only.
+- Stub 16 (no ABI bump): a firmware can delete stock apps (Cinder). Stub header version 7 adds fields 22 and 23,
+  `cards_read` (replaces `bl 0x100E096C` at `0x1009B7F8`, CardList's read of the card list) and `gone_view` (the
+  proc `wp2apps firmware` gives the views in `drop_views`); both are 0 in FMC (`docs/recon.md`, "Cinder: deleted
+  stock apps"). Order: the OTA only.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
