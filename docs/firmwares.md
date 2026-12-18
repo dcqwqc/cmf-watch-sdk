@@ -72,7 +72,7 @@ stub's `gone_view` proc (header version 7, `view::wp2_gone_view`), which pops th
 it (a launch function, a popup, a shortcut); `keep_widgets` clears the registry slots of their widgets; and the
 stub's `cards_read` (`card::wp2_cards_read`) drops those widgets and the view cards of deleted views as the pager
 reads the card list, so no placeholder and no dead page shows. `empty_res_e` ships res_e as an empty SDFS (the release workflow: `ota-image --empty-res-e`): the OTA image
-is 18 MB instead of 57 MB and the watch overwrites the 59 MB of Exercise videos. The code of the deleted apps stays in
+is 18 MB instead of 57 MB and the watch overwrites the 59 MB of Exercise videos. res_e keeps version 5: app.bin checks each resource partition's version at boot, and another one leaves the watch in recovery (docs/recon.md). The code of the deleted apps stays in
 `app.bin`, unreachable. Findings: docs/recon.md "Cinder: deleted stock apps".
 
 ## Stock app list

@@ -317,7 +317,7 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual((Path(tmp) / "u/raw/res_e.bin.bin").read_bytes(), cli.EMPTY_SDFS)
             xml = (Path(tmp) / "u/ota.xml").read_text()
             self.assertIn("<file_name>res_e.bin</file_name>\n\t\t<file_size>0x60</file_size>", xml)
-            self.assertRegex(xml, re.compile(r"res_e\.bin</file_name>(?:(?!</partition>).)*<version>0x6</version>", re.S))
+            self.assertRegex(xml, re.compile(r"res_e\.bin</file_name>(?:(?!</partition>).)*<version>5</version>", re.S))
             self.assertEqual(paths.app_from(image), app)
 
     def test_motor_hook_encoding(self):

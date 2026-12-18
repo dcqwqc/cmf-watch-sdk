@@ -103,6 +103,8 @@ def _edit_xml(path: Path, file_name: str | None = None, **fields: int) -> None:
 
 # an SDFS with no files, as the stock writes one (header "sdfs.bin", count 0, size 0x40)
 EMPTY_SDFS = b"sdfs.bin".ljust(16, b"\0") + struct.pack("<I", 0x40).ljust(0x30, b"\0")
+# res_e's version in the table of resource versions app.bin 1.0.0.73 checks at boot (0x101EAF18: file id 14 -> 5)
+RES_E_VERSION = 5
 
 
 def ota_image(image: Path, app: bytes, tmp: Path, version_code: int | None = None, temp_only: bool = False,
@@ -127,10 +129,13 @@ def ota_image(image: Path, app: bytes, tmp: Path, version_code: int | None = Non
         (outer / "parts/res_e.bin.part").write_bytes(stored)
         xml = (outer / "ota.xml").read_text()
         block = re.search(r"<partition>(?:(?!</partition>).)*<file_name>res_e\.bin</file_name>.*?</partition>", xml, re.S)
-        version = int(re.search(r"<version>([^<]*)</version>", block.group()).group(1), 0)
-        # the raw size and CRC: the stock describes resource partitions by their unpacked bytes
+        if int(re.search(r"<version>([^<]*)</version>", block.group()).group(1), 0) != RES_E_VERSION:
+            raise ValueError("res_e's version is not the one app.bin expects")
+        # the raw size and CRC: the stock describes resource partitions by their unpacked bytes. The version stays: the
+        # watch rewrites a file whose CRC differs, and at boot ver_chk compares each partition's version with the
+        # table app.bin carries (0x101EAF18, res_e 5); another version leaves the watch in "upgrade again" recovery
         _edit_xml(outer / "ota.xml", "res_e.bin", file_size=len(stored), orig_size=len(EMPTY_SDFS),
-                  checksum=zlib.crc32(EMPTY_SDFS), version=version + 1)
+                  checksum=zlib.crc32(EMPTY_SDFS))
     if temp_only:  # what `cmf-watch-utils emu ota` sends: entries ota.xml + TEMP.bin, no AGPS trailer
         hdr = bytearray((outer / "hdr.bin").read_bytes())
         if hdr[0x220:0x228] != b"TEMP.bin":
