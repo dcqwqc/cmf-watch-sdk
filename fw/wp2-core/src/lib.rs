@@ -28,6 +28,7 @@ pub mod pwm;
 pub mod stock;
 pub mod storage;
 pub mod swipe;
+pub mod view_swipe;
 pub mod wfguard;
 pub mod wfproc;
 pub mod widget;

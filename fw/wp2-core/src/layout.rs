@@ -32,7 +32,9 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      stub header version 6
 // 16 = a firmware can delete stock apps (Cinder): their views close themselves (view.rs gone_view), the card list
 //      drops their widgets and pages (card.rs cards_read); stub header version 7
-pub const STUB_VERSION: u32 = 16;
+// 17 = Cinder's interactive back swipe: a right drag from the left edge moves the stock view with the finger
+//      (swipe.rs); stub header version 8
+pub const STUB_VERSION: u32 = 17;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
@@ -164,6 +166,15 @@ pub struct StubRam {
     // stub 13: late-resumes since boot (the screen woke up, with AOD or without), counted on the UI thread by the
     // stub's hook on `bl 0x100C286C` (wfproc.rs wp2_wake); a type 5 face widget plays its first clip again on a change
     pub wakes: u32,
+    // stub 17: Cinder's interactive back swipe (swipe.rs; fw/wp2-stub/src/swipe.rs): its lv_timer, the dragged view,
+    // swipe::State, the finger's start and the view's offset; `backs` counts the back keys it sent (e2e)
+    pub swipe_timer: u32,
+    pub swipe_view: u16,
+    pub swipe_state: u8,
+    pub swipe_wait: u8,
+    pub swipe_start: i16,
+    pub swipe_x: i16,
+    pub swipe_backs: u32,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
@@ -214,6 +225,9 @@ mod tests {
         assert_eq!(offset_of!(StubRam, reload), 0xB65);
         // stub 13, read by tests/test_wakeclip_e2e.py
         assert_eq!(offset_of!(StubRam, wakes), 0xBF0);
+        // stub 17, read by tests/test_cinder_swipe_e2e.py
+        assert_eq!(offset_of!(StubRam, swipe_state), 0xBFA);
+        assert_eq!(offset_of!(StubRam, swipe_backs), 0xC00);
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 

@@ -409,6 +409,10 @@ can't be read back. So the stub answers its own release:
   `cards_read` (replaces `bl 0x100E096C` at `0x1009B7F8`, CardList's read of the card list) and `gone_view` (the
   proc `wp2apps firmware` gives the views in `drop_views`); both are 0 in FMC (`docs/recon.md`, "Cinder: deleted
   stock apps"). Order: the OTA only.
+- Stub 17 (no ABI bump): Cinder's interactive back swipe. Stub header version 8 adds field 24, `gesture`: the address
+  of a table of three callbacks (`scroll_begin`, `scroll`, `scroll_end`) that `wp2apps firmware` puts in the literal
+  `0x10189144` in place of the stock table `0x101FD85C`; 0 in FMC (`docs/recon.md`, "Cinder: interactive back
+  swipe"). `StubRam` grows by `swipe_*` (offsets 0xBF4..0xC03). Order: the OTA only.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

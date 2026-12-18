@@ -75,6 +75,14 @@ reads the card list, so no placeholder and no dead page shows. `empty_res_e` shi
 is 18 MB instead of 57 MB and the watch overwrites the 59 MB of Exercise videos. res_e goes out as version 6 and Cinder's app.bin expects 6: app.bin checks each resource partition's version against its own table at boot, and the installer writes only a file whose version differs from the running app's table (docs/recon.md). The code of the deleted apps stays in
 `app.bin`, unreachable. Findings: docs/recon.md "Cinder: deleted stock apps".
 
+## Interactive back swipe (Cinder)
+
+In Cinder a right drag that starts at the left edge moves the stock view with the finger (header version 8,
+`gesture: Some(&swipe::GESTURE)`): let go past 130 px and the view slides out and gets the stock back key, else it
+slides back. `wp2apps firmware` points the literal the stock registers its gesture callbacks with at the stub's
+table; every other gesture goes to the stock's callbacks. A right flick from mid-screen still pops at once, as in the
+stock. Findings: docs/recon.md "Cinder: interactive back swipe"; e2e: tests/test_cinder_swipe_e2e.py.
+
 ## Stock app list
 
 The stub's `applist::app_rows(data, keep)` (a firmware's own `applist_layout`, as Cinder's) puts a row per installed

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use wp2_stub::{applist, card, view, StubHeader};
+use wp2_stub::{applist, card, swipe, view, StubHeader};
 
 // Stock apps that stay, by their index in the stock table (docs/firmwares.md, "Stock app list"):
 // 2 Heart Rate, 12 Music, 23 Find My Phone, 24 Settings
@@ -15,6 +15,9 @@ static HEADER: StubHeader = StubHeader {
     // the cards drop the widgets and views of the deleted stock apps (firmware.toml drop_views, keep_widgets)
     cards_read: Some(card::wp2_cards_read),
     gone_view: Some(view::wp2_gone_view),
+    // a right drag from the left edge moves the stock view with the finger (docs/recon.md "Cinder: interactive back
+    // swipe")
+    gesture: Some(&swipe::GESTURE),
     ..wp2_stub::HEADER
 };
 
