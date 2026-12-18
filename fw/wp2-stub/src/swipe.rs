@@ -84,7 +84,7 @@ extern "C" fn begin(dev: *mut u8) -> i32 {
     let ram = stub_ram();
     let dir = unsafe { *(dev.add(DIR) as *const i8) };
     let x = rd16(dev, ACT_X) as i32;
-    if dir == DROP_RIGHT && x < EDGE && State::from(ram.swipe_state) == State::Idle {
+    if dir == DROP_RIGHT && x < EDGE && State::from(ram.swipe_state) == State::Idle && !crate::open::busy() {
         let view = stock!(FOCUSED, fn() -> u32)() as u16;
         if back_view(view) {
             ram.swipe_view = view;

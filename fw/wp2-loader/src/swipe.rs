@@ -12,6 +12,10 @@
 //! makes the stack's previous view under it (wp2_core::underlay); a back to the menu draws the menu behind the app's
 //! frame. Both slide in from a quarter of the width to the left, and the frame is cut to its circle.
 //!
+//! An app opened from the menu is the mirror (docs/recon.md "Open animation"): its frame stays hidden until the app
+//! has its first screen up (app::READY), then slides in from the right over the menu, cut to its circle, while the
+//! menu moves a quarter of the width to the left under it. The finger is not read meanwhile.
+//!
 //! UI thread only.
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, null_mut};
@@ -28,6 +32,9 @@ type Obj = *mut c_void;
 const INDEV_STATE: usize = 4;
 const POINTER: u8 = 1;
 const SLIDE_MS: u32 = 180;
+// the open's slide (as the stub's open.rs) and how long it waits at most for the app's first screen
+const OPEN_MS: u32 = 200;
+const OPEN_WAIT_MS: u32 = 400;
 // a stock back key this soon after the frame let the finger go is still that swipe's
 const KEY_GRACE_MS: u32 = 500;
 
@@ -44,6 +51,9 @@ enum Phase {
     Home,
     // out and handed over: the frame stays off the screen until the app (or the view) is gone
     Gone,
+    // an app opens from the menu: its frame waits hidden for the app's first screen (since `at`), then slides in
+    Wait,
+    In,
 }
 
 /// What a back would show, so what goes under the frame while it moves.
@@ -207,6 +217,58 @@ fn home() {
     (st.view, st.menu, st.cut) = (0, false, None);
 }
 
+/// The app's frame is held back: it shows when the open slides it in (lv.rs make_root, main.rs).
+pub fn opening() -> bool {
+    s().phase == Phase::Wait
+}
+
+/// An app starts from the menu: the menu stays until the app has its first screen up (open_tick).
+#[cfg(not(feature = "wp3"))]
+pub fn open(now: u32) {
+    let st = s();
+    (st.phase, st.at, st.obj, st.x) = (Phase::Wait, now, null_mut(), 0);
+}
+
+/// Every UI tick while an app opens (`frame`: the app's image or LVGL root, `ready`: app::READY). `true`: the open is
+/// over (or none runs), the swipe reads the finger again.
+pub fn open_tick(now: u32, frame: Obj, ready: bool) -> bool {
+    let st = s();
+    // a touch while it opens is eaten (the menu or the frame gets PRESS_LOST, no click); the frame is home at once
+    let indev = pointer();
+    let pressed = !indev.is_null() && matches!(st.phase, Phase::Wait | Phase::In) && read(indev).0;
+    if pressed {
+        stock!(LV_INDEV_WAIT_RELEASE, fn(Obj))(indev);
+    }
+    if st.phase == Phase::Wait {
+        if !ready && !pressed && now.wrapping_sub(st.at) < OPEN_WAIT_MS {
+            return false;
+        }
+        // the menu under the frame, a quarter to the left at the end; the frame at the right edge, cut
+        crate::ui::show(true);
+        crate::menu::lv::show(false);
+        (st.phase, st.obj, st.at) = (Phase::In, frame, now);
+        #[cfg(not(feature = "wp3"))]
+        {
+            st.menu = true;
+            st.cut = cut(frame, None);
+        }
+    }
+    if st.phase != Phase::In {
+        return true;
+    }
+    // e2e: StubRam open_ms stretches it to catch frames in the middle (stub 19)
+    let ram = crate::plat::stub_ram();
+    let ms = if ram.version() >= 19 && ram.open_ms != 0 { u32::from(ram.open_ms) } else { OPEN_MS };
+    let k = if pressed { 1000 } else { ease(now.wrapping_sub(st.at) * 1000 / ms) };
+    place(W as i32 - W as i32 * k / 1000);
+    if k < 1000 {
+        return false;
+    }
+    home();
+    (st.phase, st.obj) = (Phase::Idle, null_mut());
+    true
+}
+
 /// What the tick tells main.rs.
 #[derive(PartialEq, Eq)]
 pub enum Step {
@@ -291,7 +353,7 @@ pub fn tick(now: u32, frame: Obj, back: Back) -> Step {
             (st.phase, st.obj) = (Phase::Idle, null_mut());
             Step::No
         }
-        Phase::Gone => Step::No,
+        Phase::Gone | Phase::Wait | Phase::In => Step::No,
     }
 }
 

@@ -310,8 +310,8 @@ fn make_root() {
     st().events[0] = KNOB_CB;
     // the status bar on the root now: the image hides
     crate::status::attach(root);
-    // the image hides, the root takes the knob
-    ui::show(true);
+    // the image hides, the root takes the knob; while the app opens from the menu both wait for the slide (swipe.rs)
+    ui::show(!crate::swipe::opening());
 }
 
 fn style(obj: Obj, prop: u32, value: u32, sel: u32) {

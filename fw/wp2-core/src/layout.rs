@@ -36,7 +36,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      drops their widgets and pages (card.rs cards_read); stub header version 7
 // 17 = Cinder's interactive back swipe: a right drag from the left edge moves the stock view with the finger
 //      (swipe.rs); stub header version 8
-pub const STUB_VERSION: u32 = 18;
+// 18 = the previous screen under the back swipe, the page cut to its circle (underlay.rs)
+// 19 = Cinder: a new screen opened by a tap slides in from the right over the old one (open.rs); stub header
+//      version 9
+pub const STUB_VERSION: u32 = 19;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
@@ -179,6 +182,18 @@ pub struct StubRam {
     pub swipe_backs: u32,
     // stub 18: the stack's previous view, created under the dragged one (underlay.rs)
     pub swipe_under: crate::underlay::Under,
+    // stub 19: Cinder's open animation (fw/wp2-stub/src/open.rs): its lv_timer, when the phase started (ms), the
+    // phase, `ready` = the loader's app drew its first frame (the loader sets it), the new view, the old one under it
+    // (`under.view`) and the opens it finished (e2e)
+    pub open_timer: u32,
+    pub open_at: u32,
+    pub open_state: u8,
+    pub open_ready: u8,
+    pub open_new: u16,
+    pub open_under: crate::underlay::Under,
+    pub opens: u32,
+    // e2e: the slide's length in ms instead of open.rs SLIDE_MS (0), to catch frames in the middle of it
+    pub open_ms: u16,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
@@ -234,6 +249,11 @@ mod tests {
         assert_eq!(offset_of!(StubRam, swipe_backs), 0xC00);
         // stub 18, read by tests/test_cinder_swipe_e2e.py
         assert_eq!(offset_of!(StubRam, swipe_under), 0xC04);
+        // stub 19, read by tests/test_cinder_open_e2e.py; open_ready is written by the loader
+        assert_eq!(offset_of!(StubRam, open_state), 0xC14);
+        assert_eq!(offset_of!(StubRam, open_ready), 0xC15);
+        assert_eq!(offset_of!(StubRam, opens), 0xC20);
+        assert_eq!(offset_of!(StubRam, open_ms), 0xC24);
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 

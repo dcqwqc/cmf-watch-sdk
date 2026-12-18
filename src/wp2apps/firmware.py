@@ -38,6 +38,10 @@ CARDS_READ_CALL, STOCK_PROP_READ = 0x1009B7F8, 0x100E096C
 # back swipe")
 STUB_HEADER_V8 = struct.Struct("<4sIIIIIII5I5IIIIIII")
 GESTURE_LITERAL, STOCK_GESTURE = 0x10189144, 0x101FD85C
+# header version 9 adds the open animation (fw/wp2-stub/src/open.rs): the view stack push's `bl` of the jump
+# (docs/recon.md "Open animation")
+STUB_HEADER_V9 = struct.Struct("<4sIIIIIII5I5IIIIIIII")
+PUSH_JUMP_CALL, STOCK_JUMP = 0x101893EC, 0x101891F8
 VIEW_TABLE, VIEW_TABLE_END = 0x100004B8, 0x100013E8
 # 0x101461AC and 0x10055458 hold the same values but bound neighbouring tables (docs/recon.md)
 VIEW_START_LITERALS = (0x1018BC24, 0x1018DF3C)
@@ -381,16 +385,16 @@ def view_entries(app: bytes) -> list[tuple[str, bytes]]:
 def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> None:
     version = struct.unpack_from("<I", stub, 4)[0]
     header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5,
-              6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8}.get(version, STUB_HEADER)
+              6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8, 9: STUB_HEADER_V9}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
-    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture = \
-        (*rest[5:], *(0,) * 11)[:11]
+    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push = \
+        (*rest[5:], *(0,) * 12)[:12]
     base = APP_VBASE + STUB_OFFSET
-    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone)
+    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6, 7, 8) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6, 7, 8, 9) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if gesture:
@@ -452,6 +456,8 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         put(out, WAKE_CALL, thumb_bl(WAKE_CALL, STOCK_RESUME), thumb_bl(WAKE_CALL, wake & ~1))
     if gesture:
         put(out, GESTURE_LITERAL, struct.pack("<I", STOCK_GESTURE), struct.pack("<I", gesture))
+    if push:
+        put(out, PUSH_JUMP_CALL, thumb_bl(PUSH_JUMP_CALL, STOCK_JUMP), thumb_bl(PUSH_JUMP_CALL, push & ~1))
     if emoji:
         put(out, EMOJI_OPEN_CALL, thumb_bl(EMOJI_OPEN_CALL, STOCK_FS_OPEN), thumb_bl(EMOJI_OPEN_CALL, emoji & ~1))
     if types:

@@ -35,6 +35,9 @@ pub static OWN_BACK: AtomicBool = AtomicBool::new(false);
 pub static CONSUMED: AtomicBool = AtomicBool::new(false);
 // millis() of the app's last next_event call: a busy app with own_back is not hung (events::escape_due)
 pub static POLLED_AT: AtomicU32 = AtomicU32::new(0);
+// the app has its first screen up: it presented, or it waits for its first event (an LVGL app built its tree, ABI calls
+// are synchronous). The open animation (swipe.rs open, stub open.rs) slides it in from then on
+pub static READY: AtomicBool = AtomicBool::new(false);
 /// The app asked for TOUCH_MOVE (MOVES record); the queued one (MOVE_*); the finger's latest point (x << 16 | y as u16)
 pub static MOVES: AtomicBool = AtomicBool::new(false);
 pub static MOVE: AtomicU8 = AtomicU8::new(MOVE_NONE);
@@ -96,6 +99,7 @@ pub fn launch(slot: u8) -> Result<(), i32> {
     OWN_BACK.store(false, Ordering::Relaxed);
     CONSUMED.store(false, Ordering::Relaxed);
     POLLED_AT.store(millis(), Ordering::Relaxed);
+    READY.store(false, Ordering::Relaxed);
     motor::reset();
     QUEUE.clear();
     crate::status::SHOWN.store(true, Ordering::Relaxed);
@@ -254,6 +258,7 @@ extern "C" fn draw_text(x: i16, y: i16, text: *const u8, len: usize, c: u16) {
 
 // publishes the dirty box (Release: after the pixels); paused, it stays pending and RESUME redraws everything
 extern "C" fn present() {
+    READY.store(true, Ordering::Release);
     if crate::display::active() {
         return;
     }
@@ -266,6 +271,7 @@ extern "C" fn present() {
 
 extern "C" fn next_event(ev: *mut Event, timeout_ms: u32) -> bool {
     let start = millis();
+    READY.store(true, Ordering::Release);
     loop {
         POLLED_AT.store(millis(), Ordering::Relaxed);
         // straight to the app, not through QUEUE: the UI thread is its only producer

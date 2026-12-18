@@ -6,6 +6,7 @@ pub mod applist;
 pub mod ble;
 pub mod card;
 pub mod emoji;
+pub mod open;
 pub mod swipe;
 pub mod view;
 pub mod wfguard;
@@ -56,6 +57,8 @@ pub struct StubHeader {
     /// version 8: the gesture callbacks the stock registers instead of its own table 0x101FD85C (swipe.rs); None keeps
     /// the stock's
     pub gesture: Option<&'static swipe::Gesture>,
+    /// version 9: replaces the view stack push's `bl` of the jump (0x101893EC, open.rs); None keeps the stock's
+    pub push: Option<unsafe extern "C" fn()>,
 }
 
 unsafe impl Sync for StubHeader {}
@@ -63,7 +66,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 8,
+    version: 9,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -86,6 +89,7 @@ pub const HEADER: StubHeader = StubHeader {
     cards_read: None,
     gone_view: None,
     gesture: None,
+    push: None,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

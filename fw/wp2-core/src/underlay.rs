@@ -234,6 +234,18 @@ mod stock {
         cut(u, top_x, w);
     }
 
+    /// The view `id` is in the view manager's list.
+    pub fn alive(id: u16) -> bool {
+        id != 0 && !node(id).is_null()
+    }
+
+    /// The view stack's top entry's view id (0: empty).
+    pub fn stack_top() -> u16 {
+        let stack = rd(STACK);
+        let n = unsafe { *((stack + 0xA0) as *const u8) } as u32;
+        if n == 0 { 0 } else { rd16(stack + (n - 1) * 0x10 + 0xC) }
+    }
+
     /// The top view goes: the pop takes what is underneath as its own.
     pub fn keep(u: &mut Under) {
         restore(u);
@@ -271,7 +283,7 @@ mod stock {
 }
 
 #[cfg(target_os = "none")]
-pub use stock::{close, keep, open, place, settle};
+pub use stock::{alive, close, keep, open, place, settle, stack_top};
 
 #[cfg(test)]
 mod tests {
