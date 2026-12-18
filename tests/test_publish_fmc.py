@@ -117,29 +117,56 @@ class PromotionVerification(unittest.TestCase):
 
 
 
-class FirstLoaderDraft(unittest.TestCase):
-    def test_live_record_without_image_is_not_read(self):
+class LoaderDraft(unittest.TestCase):
+    """A Watch 3 Pro loader draft against a fake FMC: `drafts` are the unpublished records it lists."""
+    def draft(self, drafts=(), env=None, live_image=""):
         body = b"\0" * 16
         pkg = bytearray(b"WP2A\0\0\x01" + b"\0" * 0x39)
         pkg[0x38] = 2
         pkg[0x30:0x34] = __import__("zlib").crc32(body).to_bytes(4, "little")
-        live = {"id": "live", "image": "", "name": "App Loader", "summary": "", "description": "d", "device": "watch_3_pro",
-                "author": "a", "kind": "loader", "base": "", "stub": 0, "version": "0", "changelog": []}
-        posted = []
+        live = {"id": "live", "image": live_image, "name": "App Loader", "summary": "", "description": "d",
+                "device": "watch_3_pro", "author": "a", "kind": "loader", "base": "", "stub": 0, "version": "0",
+                "changelog": []}
+        sent = []
         def call(method, path, token, fields=None, upload=None):
-            if method == "POST":
-                posted.append(fields)
-                return {"id": "draft"}
-            return live
+            if method == "GET":
+                return {"items": list(drafts)} if "?" in path else live
+            sent.append((method, path, fields))
+            return {"id": path.rsplit("/", 1)[-1] if method == "PATCH" else "new"}
+        out = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fmc, "login", return_value="t"), \
-             mock.patch.object(fmc, "call", side_effect=call), mock.patch.object(fmc, "file_of", side_effect=AssertionError), \
+             mock.patch.object(fmc, "call", side_effect=call), \
+             mock.patch.object(fmc, "file_of", return_value=bytes(pkg) + body), \
              mock.patch.object(fmc, "live_id", return_value="live"), \
-             mock.patch.dict(os.environ, {"GITHUB_SHA": "abc1234def", "FMC_NOTES": "first"}), \
-             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+             mock.patch.dict(os.environ, {"GITHUB_SHA": "abc1234def", "FMC_NOTES": "first", **(env or {})}), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             path = Path(d) / "loader-wp3.wp2app"
             path.write_bytes(bytes(pkg) + body)
             fmc.draft("loader", str(path), "wp3")
-        self.assertEqual(posted[0]["kind"], "loader")
+        return sent, out.getvalue().strip()
+
+    def test_live_record_without_image_is_not_read(self):
+        with mock.patch.object(fmc, "file_of", side_effect=AssertionError):
+            sent, _ = self.draft()
+        self.assertEqual(sent[0][0], "POST")
+        self.assertEqual(sent[0][2]["kind"], "loader")
+
+    def test_the_draft_of_the_same_record_is_replaced(self):
+        other = {"id": "other", "name": "Someone's App Loader (draft 1111111)"}
+        mine = {"id": "mine", "name": "App Loader (draft 0000000)"}
+        sent, printed = self.draft([other, mine])
+        self.assertEqual([(m, p) for m, p, _ in sent], [("PATCH", f"{fmc.RECORDS}/mine")])
+        self.assertEqual(sent[0][2]["name"], "App Loader (draft abc1234)")
+        self.assertEqual(printed, "mine")
+
+    def test_nothing_new_is_skipped_on_push_refused_by_hand(self):
+        with self.assertRaises(SystemExit) as e:  # the live loader is this same build
+            self.draft(live_image="loader.wp2app")
+        self.assertIn("refused", str(e.exception.code))
+        with self.assertRaises(SystemExit) as e:
+            self.draft(env={"FMC_AUTO": "1"}, live_image="loader.wp2app")
+        self.assertEqual(e.exception.code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

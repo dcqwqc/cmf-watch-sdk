@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Publish the patched firmware or the App Loader to FMC (.github/workflows/fmc-release.yml).
 
-  publish-fmc draft firmware target/fw-wp2.bin   checks, uploads a new unpublished record, prints its id
+  publish-fmc draft firmware target/fw-wp2.bin   checks, uploads an unpublished record, prints its id; the model's
+                                                 draft of that kind, if there is one, is replaced in place
   publish-fmc draft loader target/loader.wp2app
   publish-fmc draft firmware target/fw-wp3.bin wp3   the same for the Watch 3 Pro (its own FMC records)
   publish-fmc draft firmware target/fw-cinder.bin cinder   Cinder (firmwares/cinder), a Watch Pro 2 firmware of its
@@ -12,7 +13,9 @@
   publish-fmc notes firmware|loader TAG          prints the release notes generated since TAG (dry run)
 
 Env: FMC_PUBLISHER_EMAIL, FMC_PUBLISHER_PASSWORD (a `publishers` account), FMC_URL (default prod),
-FMC_DESCRIPTION (markdown; empty keeps the live record's), FMC_NOTES (markdown; empty: generated), GITHUB_SHA.
+FMC_DESCRIPTION (markdown; empty keeps the live record's), FMC_NOTES (markdown; empty: generated), GITHUB_SHA,
+FMC_AUTO (a push to main: nothing new to release, no STUB_VERSION above the live one, the live loader or no commits
+since the live tag, prints nothing and exits 0 instead of refusing).
 Watch 3 Pro: FMC_LIVE_PATCHED_WP3, FMC_LIVE_LOADER_WP3, the ids of its two live records (created once in the FMC
 admin UI, with a version such as 1.0.1.77-wp3.0 and stub 0); without them a wp3 draft is refused.
 Cinder: FMC_LIVE_PATCHED_CINDER, its live record (kind `custom`, so FMC Companion, which offers the newest `patched`
@@ -30,6 +33,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zlib
@@ -89,6 +93,21 @@ def need(ok, why):
         sys.exit(f"refused: {why}")
 
 
+def new(ok, why):
+    """need() for "nothing new to release": a push (FMC_AUTO) skips it, a manual run is refused."""
+    if not ok and os.environ.get("FMC_AUTO"):
+        print(f"skipped: {why}", file=sys.stderr)
+        sys.exit(0)
+    need(ok, why)
+
+
+def draft_of(live, token):
+    """The unpublished draft this script made for the live record, None if there is none."""
+    q = urllib.parse.quote(f'published=false && kind="{live["kind"]}" && device="{live["device"]}"')
+    items = call("GET", f"{RECORDS}?perPage=200&filter={q}", token)["items"]
+    return next((r for r in items if r["name"].startswith(f"{live['name']} (draft ")), None)
+
+
 def stub_version():
     return int(re.search(r"STUB_VERSION: u32 = (\d+);", (ROOT / "fw/wp2-core/src/layout.rs").read_text())[1])
 
@@ -135,7 +154,7 @@ def draft(what, path, model="wp2"):
     if kind == "patched":
         need(live["kind"] in FIRMWARE_KINDS, f"the live record {lid} is a {live['kind']}, not a firmware")
         stub = stub_version()
-        need(stub > live["stub"], f"STUB_VERSION {stub} is not above the live record's stub {live['stub']}")
+        new(stub > live["stub"], f"STUB_VERSION {stub} is not above the live record's stub {live['stub']}")
         board = data[0x60:0x60 + 28].split(b"\0")[0].decode(errors="replace")
         need(board == BOARD[model], f"the image is for board {board!r}, not {BOARD[model]}")
         verify = subprocess.run(["uv", "run", "--locked", "fwkit", "verify", path], cwd=ROOT, capture_output=True, text=True)
@@ -149,21 +168,23 @@ def draft(what, path, model="wp2"):
         crc = int.from_bytes(data[0x30:0x34], "little")
         need(crc == zlib.crc32(data[0x40:]), "package body CRC")  # image + relocations
         # a model's first loader: the live record has no image yet
-        need(not live["image"] or crc != int.from_bytes(file_of(live, token)[0x30:0x34], "little"),
-             "the live App Loader is this same build")
+        new(not live["image"] or crc != int.from_bytes(file_of(live, token)[0x30:0x34], "little"),
+            "the live App Loader is this same build")
         version = f"{datetime.date.today()}-{sha7}"
     notes = os.environ.get("FMC_NOTES") or notes_since(kind, tag_of(live, model), model)
-    need(notes, f"no release notes: no commits under {' '.join(PATHS[model][kind])} since {tag_of(live, model)}; "
-                "set FMC_NOTES")
+    new(notes, f"no release notes: no commits under {' '.join(PATHS[model][kind])} since {tag_of(live, model)}; "
+               "set FMC_NOTES")
     print(f"release notes:\n{notes}", file=sys.stderr)
-    rec = call("POST", RECORDS, token, {
+    old = draft_of(live, token)
+    rec = call("PATCH" if old else "POST", f"{RECORDS}/{old['id']}" if old else RECORDS, token, {
         "changelog": json.dumps(changelog(live, version, stub, notes), ensure_ascii=False),
         "name": f"{live['name']} (draft {sha7})", "summary": live["summary"],
         "description": os.environ.get("FMC_DESCRIPTION") or live["description"],
         "version": version, "device": live["device"], "author": live["author"], "source": SOURCE[kind],
         "kind": live["kind"], "base": live["base"], "stub": stub, "published": "false", "tested": "emulator",
     }, (Path(path).name, data))
-    print(f"draft {rec['id']}: {kind} {version}, sha256 {hashlib.sha256(data).hexdigest()}", file=sys.stderr)
+    print(f"{'replaced draft' if old else 'draft'} {rec['id']}: {kind} {version}, "
+          f"sha256 {hashlib.sha256(data).hexdigest()}", file=sys.stderr)
     print(rec["id"])
 
 

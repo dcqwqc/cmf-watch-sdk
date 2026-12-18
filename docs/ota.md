@@ -69,8 +69,10 @@ Installed `fw-wp2.bin` (`VERSION_CODE=0x10002`) with the stock client of cmf-wat
 
 ## Release to FMC
 
-`.github/workflows/fmc-release.yml` (manual run): builds, tests and checks, then uploads a draft record to FMC
-(`scripts/publish-fmc draft`). A moderator can review the draft and perform physical validation when needed. When the owner
+`.github/workflows/fmc-release.yml`: builds, tests and checks, then uploads a draft record to FMC
+(`scripts/publish-fmc draft`; one draft per model and kind, a newer build replaces it). A push to `main` under `fw/` or
+`firmwares/` drafts every model and kind with something new (`FMC_AUTO`: no higher `STUB_VERSION`, the live loader or
+no commits since the live tag is skipped, not refused); only a manual run promotes. A moderator can review the draft and perform physical validation when needed. When the owner
 approves the `fmc-prod` environment, `promote` reads the image back from the draft, checks its sha256 against the
 draft job's, preserves the draft's `tested` level, moves those exact bytes onto the live record and tags the commit (`stub-v<N>`, `loader-<date>-<sha7>`).
 First release this way: `stub-v5` and `loader-2026-11-15-f52cca1`.

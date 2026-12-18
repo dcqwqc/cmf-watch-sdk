@@ -94,13 +94,16 @@ Nothing gets written to a physical watch without the owner's approval.
 ## Release to FMC
 
 The patched firmware and the App Loader reach users through the [FMC store](https://fmc.tools) (firmware shelf).
-Releases go through `.github/workflows/fmc-release.yml`, started by hand: Actions → FMC release → Run workflow,
-with `firmware`, `loader` or `both` and an optional store description (markdown, `\n` for a line break; empty keeps
-the live text).
+Releases go through `.github/workflows/fmc-release.yml`. A push to `main` that touches `fw/` or `firmwares/` runs its
+draft job by itself for every model (Watch Pro 2, Watch 3 Pro, Cinder) and kind with something new: a `STUB_VERSION`
+above the live one, a loader other than the live one; the rest is skipped. Promoting is a manual run: Actions → FMC
+release → Run workflow, with `firmware`, `loader` or `both`, the model and an optional store description (markdown,
+`\n` for a line break; empty keeps the live text).
 
 1. **draft** runs the unit tests and `cargo test`, builds the image and `loader.wp2app`, checks them (firmware:
    `STUB_VERSION` above the live record's `stub`, board `jx402_01_3089c`, `fwkit verify`; loader: a build other than
-   the live one) and uploads a new unpublished record to FMC (`tested: emulator`).
+   the live one) and uploads an unpublished record to FMC (`tested: emulator`). There is one draft per model and kind:
+   a newer build replaces it in place, so a push never piles drafts up. Drafts nobody promotes are deleted by hand.
 2. The owner flashes the draft from the site. Drafts show only to FMC accounts with `moderator`, with a Draft badge.
 3. The owner approves the `fmc-prod` environment. **promote** puts the draft's bytes on the live record
    (`tested: hardware`), deletes the draft and tags the commit: `stub-v<N>` for firmware, `loader-<date>-<sha7>` for the

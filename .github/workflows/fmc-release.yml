@@ -1,6 +1,9 @@
 # Release the patched firmware and/or the App Loader to FMC (https://fmc.freethinkel.dev).
-# draft: build, test, check, upload a new unpublished record (tested: emulator) for review.
-# promote (environment fmc-prod, owner's approval): the draft's bytes onto the live record, draft deleted, git tag.
+# draft: build, test, check, upload an unpublished record (tested: emulator) for review. One draft per model and kind:
+# a newer build replaces it in place (scripts/publish-fmc). A push to main drafts by itself, every model and kind with
+# something new (a STUB_VERSION above the live one, a loader other than the live one); nothing new is skipped.
+# promote (manual runs only, environment fmc-prod, owner's approval): the draft's bytes onto the live record, draft
+# deleted, git tag. Drafts a push made are promoted by a manual run of the same commit or published by hand.
 # The vendor-based firmware image never leaves FMC: no artifact, no release asset (AGENTS.md rule 2).
 # promote reads the image back, checks its sha256 and preserves the draft verification level.
 # model: Watch Pro 2 (wp2), Watch 3 Pro (wp3) or both; each model has its own FMC records (wp3: repository variables
@@ -10,6 +13,9 @@
 name: FMC release
 
 on:
+  push:
+    branches: [main]
+    paths: [fw/**, firmwares/**]  # every release's sources (publish-fmc PATHS)
   workflow_dispatch:
     inputs:
       what:
@@ -19,7 +25,7 @@ on:
       model:
         description: Which watch (wp2 = Watch Pro 2, wp3 = Watch 3 Pro; cinder = the Cinder firmware, Watch Pro 2)
         type: choice
-        options: [wp2, wp3, both, cinder]
+        options: [wp2, wp3, both, cinder, all]
         default: wp2
       description:
         description: Store description, markdown (\n for a line break; empty keeps the live text; `both` gives it to both records)
@@ -30,13 +36,16 @@ on:
         type: string
         required: false
 
-# one queue per model and kind of release: a loader draft does not wait behind a firmware run held for promote
-# approval, and Cinder's record is its own
-concurrency: fmc-release-${{ inputs.model }}-${{ inputs.what }}
-
 jobs:
   draft:
     runs-on: ubuntu-24.04
+    # ponytail: a push's and a manual run's drafts may race to create the same draft (two then, the next run replaces
+    # one); one group for both would let a push cancel a pending manual run
+    concurrency: fmc-draft-${{ github.event_name }}
+    env:
+      WHAT: ${{ inputs.what || 'both' }}
+      MODEL: ${{ inputs.model || 'all' }}
+      FMC_AUTO: ${{ github.event_name == 'push' && '1' || '' }}  # nothing new to release: skipped, not refused
     permissions:
       contents: read
     outputs:
@@ -57,7 +66,7 @@ jobs:
           git lfs pull --include dumps/binaries/firmware/JX402_V1.0.0.73.bin
           sha256sum dumps/binaries/firmware/JX402_V1.0.0.73.bin | grep -q '^30903fc8'
       # the pinned commit above predates the Watch 3 Pro image: that one file from the commit that added it
-      - if: inputs.model == 'wp3' || inputs.model == 'both'
+      - if: contains(fromJSON('["wp3", "both", "all"]'), env.MODEL)
         uses: actions/checkout@v4
         with:
           repository: arnav-kr/cmf-watch-utils
@@ -65,7 +74,7 @@ jobs:
           path: cmf-watch-utils-wp3
           sparse-checkout: dumps/binaries/firmware
       - name: Stock firmware, Watch 3 Pro (LFS, this one file only)
-        if: inputs.model == 'wp3' || inputs.model == 'both'
+        if: contains(fromJSON('["wp3", "both", "all"]'), env.MODEL)
         run: |
           f=dumps/binaries/firmware/JX402_w3pro_V1.0.1.77.bin
           (cd cmf-watch-utils-wp3 && git lfs pull --include "$f")
@@ -92,12 +101,12 @@ jobs:
           scripts/build-fw
           stub=$(grep -oP 'STUB_VERSION: u32 = \K\d+' fw/wp2-core/src/layout.rs)
           uv run --locked wp2apps ota-image --app target/app-wp2.bin --output target/fw-wp2.bin --version-code $((0x10000 + stub))
-          if [ "${{ inputs.model }}" = cinder ]; then
+          if [ "$MODEL" = cinder ] || [ "$MODEL" = all ]; then
             scripts/build-fw cinder
             uv run --locked wp2apps ota-image --app target/cinder/app-wp2.bin --output target/fw-cinder.bin \
               --version-code $((0x10000 + stub))
           fi
-          if [ "${{ inputs.model }}" = wp3 ] || [ "${{ inputs.model }}" = both ]; then
+          if [ "$MODEL" = wp3 ] || [ "$MODEL" = both ] || [ "$MODEL" = all ]; then
             test -f target/app-wp3.bin  # build-fw skips it without the 3 Pro stock image
             uv run --locked wp2apps ota-image --model wp3 --app target/app-wp3.bin --output target/fw-wp3.bin \
               --version-code $((0x10000 + stub))
@@ -112,18 +121,17 @@ jobs:
           FMC_LIVE_PATCHED_CINDER: ${{ vars.FMC_LIVE_PATCHED_CINDER }}
           FMC_DESCRIPTION: ${{ inputs.description }}
           FMC_NOTES: ${{ inputs.notes }}
-          WHAT: ${{ inputs.what }}
-          MODEL: ${{ inputs.model }}
         run: |
           FMC_DESCRIPTION=$(printf '%b' "$FMC_DESCRIPTION")
           FMC_NOTES=$(printf '%b' "$FMC_NOTES")
-          models=$([ "$MODEL" = both ] && echo "wp2 wp3" || echo "$MODEL")
+          case $MODEL in both) models="wp2 wp3";; all) models="wp2 wp3 cinder";; *) models=$MODEL;; esac
+          has() { [[ " $models " == *" $1 "* ]]; }
           # the Watch 3 Pro records must exist before anything is uploaded (with `both`, a refusal after the wp2
           # drafts would leave those on FMC)
-          if [ "$MODEL" = cinder ]; then
-            if [ "$WHAT" != firmware ]; then
-              echo "refused: Cinder releases its firmware only (the App Loader is the Watch Pro 2 one)" >&2; exit 1
-            fi
+          if [ "$MODEL" = cinder ] && [ "$WHAT" != firmware ]; then
+            echo "refused: Cinder releases its firmware only (the App Loader is the Watch Pro 2 one)" >&2; exit 1
+          fi
+          if has cinder && [ "$WHAT" != loader ]; then
             if [ -z "$FMC_LIVE_PATCHED_CINDER" ]; then
               echo "refused: set the repository variable FMC_LIVE_PATCHED_CINDER (scripts/publish-fmc)" >&2; exit 1
             fi
@@ -131,7 +139,7 @@ jobs:
               echo "refused: the first Cinder release needs the notes input" >&2; exit 1
             fi
           fi
-          if [ "$MODEL" = wp3 ] || [ "$MODEL" = both ]; then
+          if has wp3; then
             if [ "$WHAT" != loader ] && [ -z "$FMC_LIVE_PATCHED_WP3" ]; then
               echo "refused: set the repository variable FMC_LIVE_PATCHED_WP3 (docs/ota.md)" >&2; exit 1
             fi
@@ -145,24 +153,26 @@ jobs:
           fi
           # ponytail: a draft refused for another reason fails the run after earlier drafts are up; those stay on
           # FMC unpublished until deleted in the admin UI
-          drafts=""  # "model kind id sha256;" per draft, for promote
+          drafts=""  # "model kind id sha256;" per draft, for promote; with FMC_AUTO, no id: nothing new, skipped
           for m in $models; do
             loader=target/loader.wp2app; [ "$m" = wp3 ] && loader=target/loader-wp3.wp2app
             if [ "$WHAT" != loader ]; then
               id=$(scripts/publish-fmc draft firmware "target/fw-$m.bin" "$m")
-              drafts+="$m firmware $id $(sha256sum "target/fw-$m.bin" | cut -d' ' -f1);"
+              [ -z "$id" ] || drafts+="$m firmware $id $(sha256sum "target/fw-$m.bin" | cut -d' ' -f1);"
             fi
-            if [ "$WHAT" != firmware ]; then
+            if [ "$WHAT" != firmware ] && [ "$m" != cinder ]; then  # Cinder takes the wp2 App Loader
               id=$(scripts/publish-fmc draft loader "$loader" "$m")
-              drafts+="$m loader $id $(sha256sum "$loader" | cut -d' ' -f1);"
+              [ -z "$id" ] || drafts+="$m loader $id $(sha256sum "$loader" | cut -d' ' -f1);"
             fi
           done
           echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
 
   promote:
     needs: draft
-    # a run from another branch only drafts (for a watch test): fmc-prod deploys from main only
-    if: github.ref == 'refs/heads/main'
+    # a run from another branch only drafts (for a watch test): fmc-prod deploys from main only; a push only drafts
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # one queue per model and kind of release: a loader promote does not wait behind a firmware one held for approval
+    concurrency: fmc-promote-${{ inputs.model }}-${{ inputs.what }}
     runs-on: ubuntu-24.04
     environment: fmc-prod
     permissions:
