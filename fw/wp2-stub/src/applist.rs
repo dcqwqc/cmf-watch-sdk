@@ -4,7 +4,7 @@
 use core::mem::transmute;
 use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
-use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK, SLOTS};
+use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK, LAUNCH_SHEET, SLOTS};
 use wp2_core::load::sync_psram;
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC};
 
@@ -37,6 +37,7 @@ const HIDDEN: u32 = 1;
 
 pub const ROWS: u8 = 25;
 const SHORT_CLICKED: u32 = 4;
+const LONG_PRESSED: u32 = 5;
 const SCROLL: u32 = 11;
 const DELETE: u32 = 33;
 const EVENT_BUBBLE: u32 = 0x4000;
@@ -193,7 +194,13 @@ const NAME_BYTES: usize = NAME_AT + 25;
 
 fn app_row(cont: Obj, data: *mut u8, slot: u8) -> Option<Obj> {
     let (block, dsc, text) = app_icon(slot)?;
-    new_row(cont, data, block, dsc, text, open_app, app_user(slot))
+    new_row(cont, data, block, dsc, text, open_app, app_user(slot)).inspect(|&row| long_press(row, slot))
+}
+
+/// A long press on an app's row or icon opens its action sheet in the loader (SHORT_CLICKED does not follow it)
+fn long_press(obj: Obj, slot: u8) {
+    stock!(OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(obj, open_sheet, LONG_PRESSED,
+                                                                                       app_user(slot));
 }
 
 fn app_user(slot: u8) -> *mut u8 {
@@ -274,6 +281,7 @@ pub fn grid_apps(data: *mut u8, keep: &[u8]) {
     let mut n = 0;
     for slot in 0..stub_ram().slots().min(SLOTS) {
         if let Some(img) = app_icon(slot).and_then(|(block, dsc, _)| grid_icon(cont, block, dsc, open_app, app_user(slot))) {
+            long_press(img, slot);
             ours[n] = img;
             n += 1;
         }
@@ -366,6 +374,13 @@ fn grid_pos(i: i32, w: i32, pitch: i32, x0: i32, gap: i32) -> (i32, i32) {
 extern "C" fn open_app(e: *mut u8) {
     let want = stock!(EVENT_GET_USER_DATA, fn(*mut u8) -> *mut u8)(e) as usize as u8;
     stub_ram().launch = want | LAUNCH_BACK;
+    stock!(OPEN_VIEW, fn(u32, u32) -> i32)(LOADER_VIEW, 0);
+}
+
+// as open_app, but the loader shows the app's action sheet (widget, page, delete) and then pops back here
+extern "C" fn open_sheet(e: *mut u8) {
+    let want = stock!(EVENT_GET_USER_DATA, fn(*mut u8) -> *mut u8)(e) as usize as u8;
+    stub_ram().launch = want | LAUNCH_BACK | LAUNCH_SHEET;
     stock!(OPEN_VIEW, fn(u32, u32) -> i32)(LOADER_VIEW, 0);
 }
 

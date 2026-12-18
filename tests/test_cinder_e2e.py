@@ -14,6 +14,8 @@ OUT = paths.ROOT / "runs" / "cinder"
 RUNNING = harness.STUB_RAM + 6
 ROW_Y = lambda row: harness.APPS_ROW_Y + 104 * row  # list rows: 96 px and 8 apart (docs/recon.md)
 MUSIC_VIEW = 0x90  # stock row 12's target (docs/recon.md "Stock app list")
+LOADER_VIEW = 0xF0
+SHEET_Y = lambda i: 130 + 84 * i + 36  # sheet button centres: wp2-loader menu.rs sheet_y
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd and gdb)")
@@ -37,6 +39,17 @@ class CinderAppListTest(unittest.TestCase):
             self.assertEqual(emu.peek(RUNNING, 1), b"\xff")
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
             save_png(OUT / "back.png", *emu.frame())
+
+            # a long press on row 0: the loader shows hello's action sheet, not the app; Cancel pops back to the list
+            harness.to_app_list(emu, bottom=False)
+            emu.send(f"t 1 200 {ROW_Y(0)}", pause=1.5)
+            emu.send(f"t 0 200 {ROW_Y(0)}", pause=2)
+            self.assertEqual(harness.focused(emu), LOADER_VIEW)
+            self.assertEqual(emu.peek(RUNNING, 1), b"\xff", "the long press started the app")
+            save_png(OUT / "sheet.png", *emu.frame())  # Add widget, Add page, Delete, Cancel
+            emu.send(f"t 1 233 {SHEET_Y(3)}", f"t 0 233 {SHEET_Y(3)}", pause=3)
+            self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
+            save_png(OUT / "sheet-back.png", *emu.frame())
 
             # row 2: Music, the second kept stock row after Heart Rate; the stock rows between them are hidden
             harness.to_app_list(emu, bottom=False)

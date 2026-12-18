@@ -91,6 +91,8 @@ mod view {
         back: bool,
         // the app got TOUCH_DOWN of the finger that is down now (the image or its LVGL root was pressed)
         touching: bool,
+        // the sheet was opened by a long press in the stock app list (LAUNCH_SHEET): any answer goes back there
+        sheet_back: bool,
     }
     const ASK_CLOSE: u8 = 1;
     const ASK_DELETE: u8 = 2;
@@ -112,6 +114,7 @@ mod view {
         page: None,
         back: false,
         touching: false,
+        sheet_back: false,
     };
 
     fn st() -> &'static mut Menu {
@@ -356,10 +359,16 @@ mod view {
     // a tap on an app widget (stub card.rs) opened the view: start that slot as if its row was tapped; an
     // uninstalled slot leaves the menu
     fn launch_widget(m: &mut Menu) {
+        use wp2_core::layout::{LAUNCH_BACK, LAUNCH_SHEET};
         let raw = core::mem::take(&mut crate::plat::stub_ram().launch);
-        let want = raw & !wp2_core::layout::LAUNCH_BACK;
-        m.back = raw & wp2_core::layout::LAUNCH_BACK != 0;
+        let want = raw & !(LAUNCH_BACK | LAUNCH_SHEET);
+        m.back = raw & LAUNCH_BACK != 0;
         let Some(row) = m.entries.iter().position(|e| e.is_some_and(|e| e.slot + 1 == want)) else { return };
+        if raw & LAUNCH_SHEET != 0 {
+            // a long press in the stock list: the sheet alone, its answer pops back there (tick)
+            m.sheet_back = core::mem::take(&mut m.back);
+            return sheet(m, row);
+        }
         m.launched = row;
         match app::launch(want - 1) {
             Ok(()) => show_app(true),
@@ -387,7 +396,10 @@ mod view {
         if app::running() {
             return;
         }
-        let m = st();
+        sheet(st(), row);
+    }
+
+    fn sheet(m: &mut Menu, row: usize) {
         let Some(entry) = m.entries.get(row).copied().flatten() else { return };
         #[cfg(not(feature = "wp3"))] let cards = cards_now(); // no card list mapping on the Watch 3 Pro yet (M3)
         let mut b: [(&[u8], bool, usize); 4] = [(b"", false, 0); 4];
@@ -508,7 +520,11 @@ mod view {
         }
         if !app::running() {
             m.button_at = 0;
+            let answered = m.answer != 0;
             answer(m);
+            if answered && core::mem::take(&mut m.sheet_back) {
+                back_later();
+            }
         }
         if let Some(row) = m.failed.filter(|_| app::millis().wrapping_sub(m.failed_at) >= ERROR_MS) {
             m.failed = None;
