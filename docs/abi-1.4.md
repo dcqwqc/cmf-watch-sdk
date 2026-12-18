@@ -413,6 +413,10 @@ can't be read back. So the stub answers its own release:
   of a table of three callbacks (`scroll_begin`, `scroll`, `scroll_end`) that `wp2apps firmware` puts in the literal
   `0x10189144` in place of the stock table `0x101FD85C`; 0 in FMC (`docs/recon.md`, "Cinder: interactive back
   swipe"). `StubRam` grows by `swipe_*` (offsets 0xBF4..0xC03). Order: the OTA only.
+- Stub 18 (no ABI bump, header unchanged): Cinder's back swipe shows the previous screen underneath, sliding in from
+  a quarter of the width, and the dragged view is cut to its circle (`wp2_core::underlay`, `docs/recon.md`, "Back
+  swipe: the previous screen underneath"). `StubRam` grows by `swipe_under` (offset 0xC04, 6 bytes). Order: the OTA
+  only.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
@@ -687,8 +691,16 @@ The loader reads the pointer indev itself every UI tick (10 ms; the indev from `
   (`lv_indev_wait_release`): the app's objects get `PRESS_LOST` and nothing more; an app that got `TOUCH_DOWN` (a
   touch on the image or the root) gets `TOUCH_UP` at that point.
 - The frame follows the finger: `lv_obj_set_pos` of the app's image (canvas apps and direct display alike: both draw
-  into that image) or of its LVGL root, with the status bar on it; black shows on the left. Draws while it is off 0
-  are invalidated at the shifted place (`ui::flush`).
+  into that image) or of its LVGL root, with the status bar on it. Draws while it is off 0 are invalidated at the
+  shifted place (`ui::flush`).
+- What the back goes to shows underneath, sliding in from a quarter of the width to the left (`docs/recon.md`, "Back
+  swipe: the previous screen underneath"), and the frame is cut to its circle as on the Watch 3 Pro:
+  - back to the menu (an app started from it): the menu's container is moved behind every object
+    (`lv_obj_move_to_index(cont, 0)`, `0x1012C955`) and shown at `-W/4 … 0`; the frame gets `radius` circle and
+    `clip_corner` (8.3 prop 23), its own values back when it springs back;
+  - a back that pops the stock view stack (the menu itself, an app started from the stock list in Cinder): the
+    loader's whole view moves (`view_set_drag_pos`) and the stack's previous view is made under it, as the stub's
+    swipe makes it (`wp2_core::underlay`); the pop takes it over.
 - The release: past a third of the width, or at 900 px/s and more, the frame slides out (180 ms, ease-out) and the
   loader goes back as the stock key would: the app gets `BUTTON` with `FROM_SWIPE` and the usual 1 s, then the menu
   shows, or with `LAUNCH_BACK` the stock list comes straight back (the frame stays out until it does). Else it
@@ -697,7 +709,8 @@ The loader reads the pointer indev itself every UI tick (10 ms; the indev from `
 - No drag where the right swipe is no plain "back" today: an app that owns back (`own_back`), a horizontal pager, the
   volume popup, the app's page next to the face. A right swipe that starts away from the rim is the stock's as
   before.
-- Cost (emulator): direct-cube held mid-drag for 3 s posts 55-56 fps, as without the drag.
+- Cost (emulator): direct-cube held mid-drag for 3 s posts 55-56 fps without the menu underneath, 42-48 with it;
+  hello 9-13, lv-demo 7-13 (the whole display is drawn again each step).
 
 ## Watch models (next loader, no ABI bump)
 

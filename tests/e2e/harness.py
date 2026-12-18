@@ -293,6 +293,18 @@ class Emu:
         return [(int(a), int(b), int(c)) for a, b, c in rows]
 
 
+def round_panel(w: int, h: int, rgb: bytes) -> tuple[int, int, bytes]:
+    """The frame as the round panel shows it: black outside the circle. The composer updates only the rows of the
+    circle, so the square frame keeps stale blocks in its corners."""
+    out = bytearray(rgb)
+    for y in range(h):
+        dy = 2 * y + 1 - h
+        for x in range(w):
+            if (2 * x + 1 - w) ** 2 + dy * dy > w * h:
+                out[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\0\0\0"
+    return w, h, bytes(out)
+
+
 def u32(emu: Emu, addr: int) -> int:
     return struct.unpack("<I", emu.peek(addr, 4))[0]
 

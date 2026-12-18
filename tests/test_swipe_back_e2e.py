@@ -1,6 +1,8 @@
 """The back swipe follows the finger (fw/wp2-loader/src/swipe.rs): a drag from the left rim moves the app's frame (image,
 LVGL root, direct display) or the menu; a short one springs back and the app goes on, a long one goes back as the stock
-back key would: to the menu (FMC) or, for an app started from the stock list, to that list (Cinder). An app that owns
+back key would: to the menu (FMC) or, for an app started from the stock list, to that list (Cinder). What it goes back
+to shows underneath while it moves (docs/recon.md "Back swipe: the previous screen underneath"): the menu behind the
+app's frame, the stock app list under the loader's view (made by the swipe and kept by the pop). An app that owns
 back keeps the stock swipe. Frames go to runs/swipe/; the composer's fps while a frame is held mid-drag is printed."""
 import re
 import unittest
@@ -33,6 +35,23 @@ def lit_columns(emu):
     return (cols[0], cols[-1]) if cols else (None, None)
 
 
+def strip(emu, right):
+    """The pixels of the strip 30..right-10, rows 120..340: what the frame uncovers."""
+    w, h, px = emu.frame()
+    return [px[(y * w + x) * 3:(y * w + x) * 3 + 3] for y in range(120, 340) for x in range(30, max(31, right - 10))]
+
+
+def lit(emu, right):
+    """Share of lit pixels (not black) in the strip."""
+    px = strip(emu, right)
+    return sum(1 for p in px if max(p) > 24) / len(px)
+
+
+def changed(a, b):
+    """Share of pixels that differ between two strips."""
+    return sum(1 for p, q in zip(a, b) if max(abs(i - j) for i, j in zip(p, q)) > 24) / len(a)
+
+
 def fps(emu, mark):
     return [int(n) for n in re.findall(r"post fps (\d+)", emu.uart()[mark:])]
 
@@ -52,15 +71,16 @@ class SwipeBackTest(unittest.TestCase):
                 emu.send(f"t 1 200 {y}", f"t 0 200 {y}", pause=3)
                 self.assertTrue(running(emu), f"{app} did not start")
                 left, _ = lit_columns(emu)
+                bare = strip(emu, 120)
 
-                # short: the frame follows, then springs back; the app goes on
+                # short: the frame follows over the menu, then springs back and the menu goes; the app goes on
                 press_drag(emu, 40, 160)
-                save_png(OUT / f"{app}-short-mid.png", *emu.frame())
-                moved, _ = lit_columns(emu)
+                save_png(OUT / f"{app}-short-mid.png", *harness.round_panel(*emu.frame()))
+                self.assertGreater(changed(strip(emu, 120), bare), 0.05, f"{app}: no menu under the frame")
                 emu.send(f"t 0 160 {Y}", pause=2)
                 self.assertTrue(running(emu), f"{app}: a short drag ended it")
+                self.assertLess(changed(strip(emu, 120), bare), 0.05, f"{app}: the menu stayed")
                 if left is not None:
-                    self.assertGreater(moved, left + 60, f"{app}: the frame did not follow the finger")
                     # the cube turns: its leftmost corner wanders a little
                     self.assertLess(abs(lit_columns(emu)[0] - left), 40, f"{app}: the frame did not come back")
 
@@ -69,7 +89,7 @@ class SwipeBackTest(unittest.TestCase):
                 press_drag(emu, 40, 240)
                 for i in range(24):
                     emu.send(f"t 1 {240 + i % 2 * 4} {Y}", pause=0)
-                save_png(OUT / f"{app}-mid.png", *emu.frame())
+                save_png(OUT / f"{app}-mid.png", *harness.round_panel(*emu.frame()))
                 print(f"\n{app}: fps held mid-drag {fps(emu, mark)}")
 
                 # long: out, and back to the menu
@@ -82,13 +102,22 @@ class SwipeBackTest(unittest.TestCase):
                 self.assertNotIn("view_stack: jump", emu.uart()[mark:])
                 save_png(OUT / f"{app}-back.png", *emu.frame())
 
-            # the menu itself: a long drag pops it to the stock app list
+            # the menu itself: a short drag over the stock app list (made, then deleted again), a long one pops to it
+            mark = len(emu.uart())
+            press_drag(emu, 40, 140)  # under a third of the width
+            save_png(OUT / "menu-short-mid.png", *harness.round_panel(*emu.frame()))
+            self.assertGreater(lit(emu, 100), 0.05, "no app list under the menu")
+            emu.send(f"t 0 140 {Y}", pause=3)
+            self.assertIn("view 18 deleted", emu.uart()[mark:])
+            self.assertEqual(harness.focused(emu), 240)
             mark = len(emu.uart())
             press_drag(emu, 40, 240)
-            save_png(OUT / "menu-mid.png", *emu.frame())
+            save_png(OUT / "menu-mid.png", *harness.round_panel(*emu.frame()))
+            self.assertGreater(lit(emu, 200), 0.05, "no app list under the menu")
             press_drag(emu, 240, 400, steps=3)
             emu.send(f"t 0 400 {Y}", pause=3)
             self.assertIn("view_stack: jump 240 -> 18", emu.uart()[mark:])
+            self.assertIn("view 18 already created", emu.uart()[mark:], "the pop took the list the swipe made")
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
             uart = emu.uart()
             self.assertNotIn("ZEPHYR FATAL ERROR", uart)
@@ -108,13 +137,15 @@ class SwipeBackTest(unittest.TestCase):
             self.assertTrue(running(emu))
             mark = len(emu.uart())
             press_drag(emu, 40, 260)
-            save_png(OUT / "cinder-mid.png", *emu.frame())
+            save_png(OUT / "cinder-mid.png", *harness.round_panel(*emu.frame()))
+            self.assertGreater(lit(emu, 220), 0.05, "no app list under the app")
             press_drag(emu, 260, 400, steps=3)
             emu.send(f"t 0 400 {Y}", pause=4)
             self.assertFalse(running(emu))
             uart = emu.uart()[mark:]
             # straight to the list: the loader's menu (view 240 focused on its own) never shows
             self.assertEqual(re.findall(r"view_stack: jump (\d+) -> (\d+)", uart), [("240", "18")])
+            self.assertIn("view 18 already created", uart, "the pop took the list the swipe made")
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
             save_png(OUT / "cinder-back.png", *emu.frame())
 

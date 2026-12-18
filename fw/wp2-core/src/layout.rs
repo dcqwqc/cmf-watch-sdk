@@ -36,7 +36,7 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      drops their widgets and pages (card.rs cards_read); stub header version 7
 // 17 = Cinder's interactive back swipe: a right drag from the left edge moves the stock view with the finger
 //      (swipe.rs); stub header version 8
-pub const STUB_VERSION: u32 = 17;
+pub const STUB_VERSION: u32 = 18;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
@@ -177,6 +177,8 @@ pub struct StubRam {
     pub swipe_start: i16,
     pub swipe_x: i16,
     pub swipe_backs: u32,
+    // stub 18: the stack's previous view, created under the dragged one (underlay.rs)
+    pub swipe_under: crate::underlay::Under,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
@@ -230,6 +232,8 @@ mod tests {
         // stub 17, read by tests/test_cinder_swipe_e2e.py
         assert_eq!(offset_of!(StubRam, swipe_state), 0xBFA);
         assert_eq!(offset_of!(StubRam, swipe_backs), 0xC00);
+        // stub 18, read by tests/test_cinder_swipe_e2e.py
+        assert_eq!(offset_of!(StubRam, swipe_under), 0xC04);
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 

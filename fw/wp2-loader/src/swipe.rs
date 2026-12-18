@@ -7,12 +7,20 @@
 //! springs back. The stock key of that swipe is swallowed (main.rs key). Watch Pro 2 only: the indev list is not
 //! mapped on the Watch 3 Pro.
 //!
+//! The previous screen shows underneath (docs/recon.md "Back swipe: the previous screen underneath"): a back that pops
+//! the stock view stack (the menu, or an app started from the stock list) moves the whole view instead of the frame and
+//! makes the stack's previous view under it (wp2_core::underlay); a back to the menu draws the menu behind the app's
+//! frame. Both slide in from a quarter of the width to the left, and the frame is cut to its circle.
+//!
 //! UI thread only.
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, null_mut};
 use crate::plat::stock::*;
 use wp2_core::gfx::W;
 use wp2_core::swipe::{at_edge, ease, goes_out, takes};
+#[cfg(not(feature = "wp3"))]
+use wp2_core::underlay::{self, under_x};
+use wp2_core::underlay::Under;
 
 type Obj = *mut c_void;
 
@@ -38,10 +46,25 @@ enum Phase {
     Gone,
 }
 
+/// What a back would show, so what goes under the frame while it moves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Back {
+    /// the stock view stack's previous view: the loader's whole view moves
+    Pop,
+    /// the menu (drawn behind the app's frame)
+    Menu,
+}
+
 struct Swipe {
     indev: Obj,
     phase: Phase,
     obj: Obj,
+    // the view that moves instead of `obj` (Back::Pop), 0: `obj` moves
+    view: u32,
+    menu: bool,
+    // the frame is cut to its circle (Back::Menu): its own radius and clip_corner before
+    cut: Option<[u32; 2]>,
+    under: Under,
     x0: i32,
     y0: i32,
     x: i32,
@@ -58,6 +81,10 @@ static mut S: Swipe = Swipe {
     indev: null_mut(),
     phase: Phase::Idle,
     obj: null_mut(),
+    view: 0,
+    menu: false,
+    cut: None,
+    under: Under { view: 0, top: 0, order: 0, lowered: 0, cache: 0, _pad: 0 },
     x0: 0,
     y0: 0,
     x: 0,
@@ -80,10 +107,10 @@ pub fn owns_key(now: u32) -> bool {
         || (st.ended_at != 0 && now.wrapping_sub(st.ended_at) < KEY_GRACE_MS)
 }
 
-/// The frame's x on the screen: draws of the app (ui.rs flush) are shifted by it.
+/// The frame's x in its view: draws of the app (ui.rs flush) are shifted by it (0 while the whole view moves).
 pub fn offset() -> i32 {
     let st = s();
-    if st.obj.is_null() { 0 } else { st.x }
+    if st.obj.is_null() || st.view != 0 { 0 } else { st.x }
 }
 
 fn pointer() -> Obj {
@@ -109,10 +136,75 @@ fn read(indev: Obj) -> (bool, i32, i32) {
     (unsafe { *(indev as *const u8).add(INDEV_STATE) } != 0, p[0], p[1])
 }
 
+const SET_DRAG_POS: u32 = 0x1018_BFA9; // view_set_drag_pos(id, x, y), 1.0.0.73
+/// The frame over the menu as the Watch 3 Pro draws a page that leaves: a circle (LVGL's clip_corner masks the
+/// image or the root's children with it), the menu around it. `None`: back as it was.
+#[cfg(not(feature = "wp3"))]
+fn cut(obj: Obj, to: Option<[u32; 2]>) -> Option<[u32; 2]> {
+    const LV_OBJ_GET_STYLE_PROP: u32 = 0x101C_6E07; // (obj, part, prop) -> value, 1.0.0.73 (docs/recon-lvgl.md)
+    const LV_STYLE_CLIP_CORNER: u32 = 23; // 8.3 numbering
+    const LV_RADIUS_CIRCLE: u32 = 0x7FFF;
+    let set = |p, v| stock!(LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32))(obj, p, v, 0);
+    let get = |p| stock!(LV_OBJ_GET_STYLE_PROP, fn(Obj, u32, u32) -> u32)(obj, 0, p);
+    let was = [get(LV_STYLE_RADIUS), get(LV_STYLE_CLIP_CORNER)];
+    let [r, c] = to.unwrap_or([LV_RADIUS_CIRCLE, 1]);
+    set(LV_STYLE_RADIUS, r);
+    set(LV_STYLE_CLIP_CORNER, c);
+    Some(was)
+}
+
 fn place(x: i32) {
     let st = s();
     st.x = x.clamp(0, W as i32);
+    if st.view != 0 {
+        stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(st.view, st.x, 0);
+        #[cfg(not(feature = "wp3"))]
+        underlay::place(&mut st.under, st.x, W as i32);
+        return;
+    }
     stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(st.obj, st.x, 0);
+    #[cfg(not(feature = "wp3"))]
+    if st.menu {
+        crate::menu::lv::underlay(true, under_x(st.x, W as i32));
+    }
+}
+
+/// What the frame uncovers comes, as the back would show it.
+fn start(back: Back) {
+    let st = s();
+    #[cfg(not(feature = "wp3"))]
+    match back {
+        Back::Pop => {
+            st.view = crate::display::view();
+            underlay::open(&mut st.under, st.view as u16);
+        }
+        Back::Menu => {
+            st.menu = true;
+            st.cut = cut(st.obj, None);
+            crate::menu::lv::underlay(true, under_x(0, W as i32));
+        }
+    }
+    #[cfg(feature = "wp3")]
+    let _ = (st, back);
+}
+
+/// The frame is home again: what it uncovered goes.
+fn home() {
+    let st = s();
+    #[cfg(not(feature = "wp3"))]
+    {
+        if st.view != 0 {
+            stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(st.view, 0, 0);
+            underlay::close(&mut st.under);
+        }
+        if st.menu {
+            crate::menu::lv::underlay(false, 0);
+        }
+        if let (Some(was), false) = (st.cut, st.obj.is_null()) {
+            cut(st.obj, Some(was));
+        }
+    }
+    (st.view, st.menu, st.cut) = (0, false, None);
 }
 
 /// What the tick tells main.rs.
@@ -126,8 +218,8 @@ pub enum Step {
 }
 
 /// Every UI tick. `frame`: what a back swipe would drag now (the app's image or root, the menu), NULL if none may
-/// start (no back swipe here, as main.rs decides).
-pub fn tick(now: u32, frame: Obj) -> Step {
+/// start (no back swipe here, as main.rs decides); `back`: where it goes back to.
+pub fn tick(now: u32, frame: Obj, back: Back) -> Step {
     let indev = pointer();
     if indev.is_null() {
         return Step::No;
@@ -162,6 +254,7 @@ pub fn tick(now: u32, frame: Obj) -> Step {
                 Some(true) => {
                     stock!(LV_INDEV_WAIT_RELEASE, fn(Obj))(indev);
                     (st.phase, st.obj, st.last, st.last_at, st.speed) = (Phase::Drag, frame, x, now, 0);
+                    start(back);
                     place(x - st.x0);
                     Step::Took(x, y)
                 }
@@ -194,6 +287,7 @@ pub fn tick(now: u32, frame: Obj) -> Step {
                 st.phase = Phase::Gone;
                 return Step::Back;
             }
+            home();
             (st.phase, st.obj) = (Phase::Idle, null_mut());
             Step::No
         }
@@ -201,28 +295,37 @@ pub fn tick(now: u32, frame: Obj) -> Step {
     }
 }
 
-/// The app stops while its frame still lives: the frame back at 0.
+/// The app stops while its frame still lives: the frame back at 0, the view too, and what it uncovered goes (the
+/// menu stays where it is: it shows next, at 0).
 pub fn reset() {
     let st = s();
-    if !st.obj.is_null() && st.x != 0 {
+    if !st.obj.is_null() && st.x != 0 && st.view == 0 {
         stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(st.obj, 0, 0);
     }
+    #[cfg(not(feature = "wp3"))]
+    if st.menu {
+        crate::menu::lv::underlay(true, 0);
+        st.menu = false;
+    }
+    home();
     forget();
 }
 
 /// Without touching the object: it is about to go (the view is deleted), or the frame stays out until the stock's
-/// pop draws the app list. A finger still down waits for its release.
+/// pop draws the app list (the view and what is under it stay as they are). A finger still down waits for its release.
 pub fn forget() {
     let st = s();
     if st.phase != Phase::Idle {
         st.phase = Phase::Other;
     }
-    (st.obj, st.x) = (null_mut(), 0);
+    (st.obj, st.x, st.cut) = (null_mut(), 0, None);
 }
 
-/// The view is deleted: the indev is looked up again on the next one.
+/// The view is deleted: the indev is looked up again on the next one; a pop keeps what the swipe made under it.
 pub fn clear() {
     forget();
     let st = s();
-    (st.indev, st.phase, st.ended_at) = (null_mut(), Phase::Idle, 0);
+    #[cfg(not(feature = "wp3"))]
+    underlay::settle(&mut st.under);
+    (st.indev, st.phase, st.ended_at, st.view, st.menu) = (null_mut(), Phase::Idle, 0, 0, false);
 }

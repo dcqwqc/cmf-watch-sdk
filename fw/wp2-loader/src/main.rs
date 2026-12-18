@@ -473,7 +473,8 @@ mod view {
     extern "C" fn tick(_timer: *mut c_void) {
         crate::lv::tick();
         let m = st();
-        match swipe::tick(app::millis(), back_frame(m)) {
+        let back = if !app::running() || m.back { swipe::Back::Pop } else { swipe::Back::Menu };
+        match swipe::tick(app::millis(), back_frame(m), back) {
             // the finger is the frame's now: the app's touch ends there (LVGL sends its objects PRESS_LOST)
             swipe::Step::Took(x, y) => {
                 if core::mem::take(&mut m.touching) {
@@ -504,10 +505,11 @@ mod view {
             let escape = escape_due(owned, m.button_at, consumed, polled, app::millis());
             if exited.is_some() || escape {
                 let back = core::mem::take(&mut m.back);
+                let failed = exited.filter(|&c| c != 0);
                 // a frame swiped out stays out until the pop draws the list; else it is back in place for the menu
-                if back { swipe::forget() } else { swipe::reset() }
+                if back && failed.is_none() { swipe::forget() } else { swipe::reset() }
                 app::stop_app();
-                if let Some(code) = exited.filter(|&c| c != 0) {
+                if let Some(code) = failed {
                     show_app(false);
                     fail(m.launched, code); // stays on the menu, which shows the error
                 } else if back {

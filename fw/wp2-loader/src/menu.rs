@@ -537,6 +537,24 @@ pub mod lv {
         }
     }
 
+    /// Under an app's frame while a back swipe drags it (swipe.rs): drawn behind every other object at `x`, no knob;
+    /// off: hidden again at 0. Watch Pro 2 only (the index call).
+    #[cfg(not(feature = "wp3"))]
+    pub fn underlay(on: bool, x: i32) {
+        const LV_OBJ_MOVE_TO_INDEX: u32 = 0x1012_C955; // (obj, index), 1.0.0.73 (docs/recon.md)
+        let u = ui();
+        if u.cont.is_null() {
+            return;
+        }
+        if on {
+            stock!(LV_OBJ_MOVE_TO_INDEX, fn(Obj, i32))(u.cont, 0);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(u.cont, FLAG_HIDDEN);
+        } else {
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(u.cont, FLAG_HIDDEN);
+        }
+        stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(u.cont, if on { x } else { 0 }, 0);
+    }
+
     // UI thread, view msg 4: the loader block is freed afterwards, so no object, callback or font is left.
     pub fn delete() {
         close_confirm();

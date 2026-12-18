@@ -3,11 +3,13 @@
 //! table `0x101FD85C`) at `GESTURE`. A right drag that starts at the left edge, in a stock view the back key pops, is
 //! ours: the view follows the finger; let go past `BACK_AT` it slides out and gets the stock back key, else it slides
 //! back. Every other gesture goes to the stock callbacks, which keep the face, cards and control centre as they are.
+//! Stub 18: the stack's previous view is created under the dragged one and slides in with it (wp2_core::underlay).
 
 use core::ffi::c_void;
 use core::mem::transmute;
 use wp2_core::layout::stub_ram;
 use wp2_core::stock::{LV_TIMER_CREATE, LV_TIMER_DEL};
+use wp2_core::underlay;
 use wp2_core::view_swipe::{offset, step, State, BACK_AT, EDGE, TICK_MS, WAIT_TICKS};
 
 #[repr(C)]
@@ -96,10 +98,17 @@ extern "C" fn begin(dev: *mut u8) -> i32 {
             wr16(dev, VIEW, view);
             wr16(dev, CURRENT_VIEW, view);
             wr16(dev, SCROLL_START_X, x as u16);
+            underlay::open(&mut ram.swipe_under, view);
             return 0;
         }
     }
     stock!(STOCK_BEGIN, fn(*mut u8) -> i32)(dev)
+}
+
+/// the dragged view at `x`, the previous one under it
+fn move_to(ram: &mut wp2_core::layout::StubRam, x: i32) {
+    stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(ram.swipe_view as u32, x, 0);
+    underlay::place(&mut ram.swipe_under, x, stock!(DISP_XRES, fn() -> i32)());
 }
 
 extern "C" fn scroll(dev: *mut u8) {
@@ -110,7 +119,7 @@ extern "C" fn scroll(dev: *mut u8) {
     let x = offset(ram.swipe_start as i32, rd16(dev, ACT_X) as i32);
     ram.swipe_x = x as i16;
     wr16(dev, LAST_SCROLL_OFF, x as u16);
-    stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(ram.swipe_view as u32, x, 0);
+    move_to(ram, x);
 }
 
 extern "C" fn end(dev: *mut u8) {
@@ -129,6 +138,7 @@ extern "C" fn end(dev: *mut u8) {
         if t.is_null() {
             // no timer: put the view back at once rather than leave it half off screen
             stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(ram.swipe_view as u32, 0, 0);
+            underlay::close(&mut ram.swipe_under);
             ram.swipe_state = State::Idle as u8;
         }
     }
@@ -144,7 +154,7 @@ extern "C" fn tick(_timer: *mut u8) {
             let target = stock!(DISP_XRES, fn() -> i32)();
             let next = step(x, target);
             ram.swipe_x = next as i16;
-            stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(view as u32, next, 0);
+            move_to(ram, next);
             if next == target {
                 ram.swipe_state = State::Wait as u8;
                 ram.swipe_wait = 0;
@@ -154,7 +164,9 @@ extern "C" fn tick(_timer: *mut u8) {
         }
         State::Wait => {
             if stock!(FOCUSED, fn() -> u32)() as u16 != view {
-                return done(ram); // popped: the view is gone with its offset
+                // popped: the view is gone with its offset, the one underneath is the stack's now
+                underlay::keep(&mut ram.swipe_under);
+                return done(ram);
             }
             ram.swipe_wait += 1;
             if ram.swipe_wait >= WAIT_TICKS {
@@ -164,13 +176,17 @@ extern "C" fn tick(_timer: *mut u8) {
         State::In => {
             let next = step(x, 0);
             ram.swipe_x = next as i16;
-            stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(view as u32, next, 0);
+            move_to(ram, next);
             if next == 0 {
+                underlay::close(&mut ram.swipe_under);
                 done(ram);
             }
         }
         State::Drag => {}
-        State::Idle => done(ram),
+        State::Idle => {
+            underlay::close(&mut ram.swipe_under);
+            done(ram)
+        }
     }
 }
 

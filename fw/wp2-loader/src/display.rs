@@ -35,6 +35,11 @@ pub fn set_view(view_id: u32) {
     VIEW_ID.store(view_id, Ordering::Relaxed);
 }
 
+#[cfg(not(feature = "wp3"))]
+pub fn view() -> u32 {
+    VIEW_ID.load(Ordering::Relaxed)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,

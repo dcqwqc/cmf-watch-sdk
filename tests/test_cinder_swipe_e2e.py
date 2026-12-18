@@ -1,6 +1,7 @@
 """Cinder's interactive back swipe (docs/recon.md "Cinder: interactive back swipe"): a right drag from the left edge
-moves the stock view with the finger; let go short of 130 px it slides back, past it the view slides out and the
-stock back key pops it, once. A right swipe from mid-screen still pops at once (the stock path), and the face's card
+moves the stock view with the finger, over the previous screen (stub 18, docs/recon.md "Back swipe: the previous
+screen underneath"); let go short of 130 px it slides back, past it the view slides out and the stock back key pops
+it, once. A right swipe from mid-screen still pops at once (the stock path), and the face's card
 pages keep their own drag. Needs target/cinder/app-wp2.bin (scripts/build-fw cinder). Frames go to runs/cinder-swipe/."""
 import re
 import unittest
@@ -16,11 +17,21 @@ CLOCK_VIEW, SETTINGS_VIEW, APP_VIEW = 16, 0x44, 0xA0  # Settings > App view (y 2
 
 
 def drag(emu, xs, *, frame=None):
-    """Finger down at xs[0], through the rest, up at the last; `frame`: a png of the screen before the lift."""
+    """Finger down at xs[0], through the rest, up at the last; `frame`: a png of the screen before the lift.
+    Returns the share of lit pixels left of the dragged view then (the previous screen underneath, not black)."""
     emu.send(*(f"t 1 {x} 233" for x in xs), pause=1)
+    w, h, px = emu.frame()
     if frame:
-        save_png(OUT / frame, *emu.frame())
+        save_png(OUT / frame, *harness.round_panel(w, h, px))
     emu.send(f"t 0 {xs[-1]} 233", pause=3)
+    return lit(w, px, xs[-1] - xs[0])
+
+
+def lit(w, px, right):
+    """Share of pixels brighter than black in the strip 30..right-10 (rows 120..340)."""
+    xs, ys = range(30, max(31, right - 10)), range(120, 340)
+    on = sum(1 for y in ys for x in xs if max(px[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 24)
+    return on / (len(xs) * len(ys))
 
 
 SHORT = (20, 40, 60, 80, 100)
@@ -45,19 +56,20 @@ class CinderSwipeTest(unittest.TestCase):
 
             # short: the view follows, then slides back; nothing pops
             mark = len(emu.uart())
-            drag(emu, SHORT, frame="short-mid.png")
+            self.assertGreater(drag(emu, SHORT, frame="short-mid.png"), 0.05, "Settings under the App view")
             save_png(OUT / "short-after.png", *emu.frame())
             self.assertEqual(harness.focused(emu), APP_VIEW)
             self.assertEqual(emu.peek(STATE, 1), b"\0")
             self.assertEqual(emu.peek(X, 2), b"\0\0", "back at its place")
             self.assertNotIn("view_stack: jump", emu.uart()[mark:])
             self.assertEqual(backs(), 0)
+            self.assertIn("view 68 deleted", emu.uart()[mark:], "the view underneath goes again")
 
             # long: out and one pop, App view -> Settings, then Settings -> the face
             for at, to in ((APP_VIEW, SETTINGS_VIEW), (SETTINGS_VIEW, CLOCK_VIEW)):
                 with self.subTest(view=at):
                     mark, before = len(emu.uart()), backs()
-                    drag(emu, LONG, frame=f"long-mid-{at:#x}.png")
+                    self.assertGreater(drag(emu, LONG, frame=f"long-mid-{at:#x}.png"), 0.05, "previous screen")
                     self.assertEqual(re.findall(r"view_stack: jump (\d+) -> (\d+)", emu.uart()[mark:]),
                                      [(str(at), str(to))])
                     self.assertEqual(harness.focused(emu), to)
@@ -80,12 +92,21 @@ class CinderSwipeTest(unittest.TestCase):
             self.assertEqual(harness.focused(emu), CLOCK_VIEW)
             self.assertEqual(backs(), before)
 
-            # the app list itself: back to the face
+            # the app list itself: a short drag over the face (the view cache, made and dropped again), then back to it
             emu.send("c 1", "c 0", pause=3)
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
-            drag(emu, LONG, frame="long-mid-list.png")
+            mark = len(emu.uart())
+            self.assertGreater(drag(emu, SHORT, frame="short-mid-list.png"), 0.05, "the face under the list")
+            self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
+            self.assertIn("view_cache: deinit", emu.uart()[mark:])
+            self.assertNotIn("view_stack: jump", emu.uart()[mark:])
+            self.assertGreater(drag(emu, LONG, frame="long-mid-list.png"), 0.05, "the face under the list")
             self.assertEqual(harness.focused(emu), CLOCK_VIEW)
             self.assertEqual(backs(), before + 1)
+            # the face the swipe made underneath is the view cache's: its pages still drag
+            harness.swipe(emu, 420, 233, 40, 233, steps=4)
+            self.assertNotEqual(harness.focused(emu), CLOCK_VIEW)
+            save_png(OUT / "face-card-after.png", *emu.frame())
 
             uart = emu.uart()
             self.assertNotIn("FATAL", uart.upper())
