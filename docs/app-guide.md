@@ -307,9 +307,12 @@ can recover from running out of space inside its arena.
 
 The same app package runs on the CMF Watch 3 Pro (jx402_08 1.0.1.77) under the Watch 3 Pro loader
 (`wp2-loader --features wp3`, packed with `wp2apps pack --kind loader --model wp3`; a loader for the other model is
-refused at install). Proven in the emulator and on a physical Watch 3 Pro with `hello`: drawing, crown and button events, exit to the menu. Phone messages (`send`/`recv`, `MESSAGE`) work over channel K, proven in the emulator. Not available there yet (milestone M3); these calls return `-19` (ENODEV) instead of acting:
+refused at install). Proven in the emulator and on a physical Watch 3 Pro with `hello`: drawing, crown and button events, exit to the menu. Phone messages (`send`/`recv`, `MESSAGE`) work over channel K, proven in the emulator. Not available there yet (milestone M3); these calls return `-95` (`cmf_wp2_app::E_UNSUPPORTED`) instead of acting:
 the music tile (`Class::Music` creation
-fails). `motor` uses the WP3 haptic driver. GPS (`gps`, `gps_fix`) works, tested in the emulator and on a real watch; the status bar with the GPS bars is not drawn on this model yet. Read-only storage inspection v1 uses the model-specific directory record size and mount checks. The app has no widget card or page entry on this model yet (the
+fails), audio, mic, FILE and memory arenas (the full table: `docs/abi-1.4.md`, "Watch models"). Check for `-95` and
+leave the feature off the screen; an app with nothing to show without a model's calls declares its models instead:
+`app_features!(flags, cmf_wp2_app::MODEL_WP2)`, and `wp2apps install` and the loader refuse it on the other watch.
+`motor` uses the WP3 haptic driver. GPS (`gps`, `gps_fix`) works, tested in the emulator and on a real watch; the status bar with the GPS bars is not drawn on this model yet. Read-only storage inspection v1 uses the model-specific directory record size and mount checks. The app has no widget card or page entry on this model yet (the
 long-press sheet offers only Delete), and `time()` comes from the UTC clock plus the watch's zone, so
 `utc_offset_min` is a real offset; `millis` is 0. The LVGL font API resolves the WP3 32M system font on `/NAND:B`; other enumerated UI fonts remain on `/NAND:A`. This is the app-facing command used by `stock::font` and `Batch::font`. The loader's Apps menu already selects its WP3 font through a separate path; stock firmware UI and canvas-only drawing also use separate rendering paths. Font IDs and the app ABI are unchanged. Storage inspection is requested separately and is not required to launch an app.
 
@@ -484,7 +487,7 @@ One blob of at most `STORE_MAX = 4096` bytes per slot, in `/NAND:/wp2apps/<slot>
 | `gps(on: bool) -> i32` | `0`, `-22` on an older loader | Turns the watch's GPS on or off for `GPS` events, with the same lifecycle as `heart_rate` (off on pause, exit, crash, force stop; a GPS a stock workout runs is only read). Costs battery; the stock also stores its own track points while it has a fix; `docs/abi-1.4.md`, "GPS" |
 | `gps_fix() -> Option<GpsFix>` | the latest fix, `None` without `gps(true)` or on an older loader | `lat_e7`, `lon_e7` (1e-7°), `alt_dm`, `fix`, `sats`, `ttff_s`, `ms`. No speed or course: derive them from successive fixes (`sdk/examples/gps-probe`) |
 | `accelerometer(on: bool) -> i32` | `0`, `-22` on an older loader | Hands the app the accelerometer the watch runs anyway, as `MOTION` events; same lifecycle as `heart_rate`. `docs/abi-1.4.md`, "Motion" |
-| `gyroscope(on: bool) -> i32` | `0`, `-19` on a Watch Pro 2 (it has none), `-22` on an older loader | The same plus turning speed in `motion()`. Costs battery |
+| `gyroscope(on: bool) -> i32` | `0`, `-95` (`E_UNSUPPORTED`) on a Watch Pro 2 (it has none), `-22` on an older loader | The same plus turning speed in `motion()`. Costs battery |
 | `motion() -> Option<Motion>` | the latest batch, `None` without either sensor or on an older loader | up to 5 `samples()` at 25 a second, oldest first: `accel` in mg, `gyro` in 0.1 °/s (`sdk/examples/motion-probe`) |
 | `keep_screen_on(on: bool)` | – | Records the wish; the next UI tick takes or drops the stock wake lock. Held only while the app runs and is not paused; dropped on pause, exit, crash, force stop and view delete; taken again on resume. Costs display power: hold it with a deadline (herdr-agents: 20 s after a buzz) |
 
@@ -574,8 +577,8 @@ An app can also be a whole page of its own next to the watch face, a swipe away 
 - Examples: `hello` (says "hello page"), `herdr-agents`; `tests/test_app_pages_e2e.py`.
 
 `wp2apps info app.wp2app` lists what a package declares (`"features": ["widget", "page"]`). The record is 8 bytes in
-`.wp2info` after the icon (`"WP2F"`, flags), so a package with it installs on any loader; an older loader just offers no
-"Add widget" / "Add page".
+`.wp2info` after the icon (`"WP2F"`, flags, models), so a package with it installs on any loader; an older loader just offers no
+"Add widget" / "Add page". `"models"` lists the watches it runs on (Watch 3 Pro section above).
 
 ### Host messages (1.1)
 

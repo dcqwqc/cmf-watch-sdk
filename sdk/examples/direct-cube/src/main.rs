@@ -11,6 +11,8 @@ use cmf_wp2_ui::{
 };
 
 cmf_wp2_app::entry!(main);
+// the direct display is the Watch Pro 2's only (docs/abi-1.4.md, "Watch models")
+cmf_wp2_app::app_features!(0, cmf_wp2_app::MODEL_WP2);
 
 const VERTICES: [(i32, i32, i32); 8] = [
     (-100, -100, -100),

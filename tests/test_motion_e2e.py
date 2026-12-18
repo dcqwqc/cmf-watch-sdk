@@ -51,7 +51,7 @@ class MotionTest(unittest.TestCase):
             tap_row(emu, 0)
             emu.sleep(2)
             p = self.probe(emu)
-            self.assertEqual((p[ACCEL], p[GYRO], p[HAS_GYRO]), (0, -19, 0), "no gyroscope on this watch")
+            self.assertEqual((p[ACCEL], p[GYRO], p[HAS_GYRO]), (0, -95, 0), "no gyroscope on this watch")
             self.moved(emu, (0, 0, 1000))
             self.shot(emu, "1-level")
             for accel in ((100, -200, 1000), (500, 300, -800), (-700, 0, 700), (0, -700, 700)):

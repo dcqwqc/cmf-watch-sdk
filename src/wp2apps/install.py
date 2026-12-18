@@ -122,6 +122,8 @@ async def install(s, data: bytes, slot: int | None = None) -> int:
     st = await stub(s)
     if pkg.kind == package.KIND_LOADER and pkg.model != MODEL_NAMES[st.model]:
         raise ValueError(f"this is a {pkg.model} loader; the watch is a {MODEL_NAMES[st.model]}")
+    if pkg.kind == package.KIND_APP and MODEL_NAMES[st.model] not in (runs := package.models(pkg.image)):
+        raise ValueError(f"{pkg.name} runs on {', '.join(runs)} only; the watch is a {MODEL_NAMES[st.model]}")
     if pkg.kind == package.KIND_LOADER and len(pkg.image) > package.LOADER_SIZE_OLD and st.version < package.STUB_BIG_LOADER:
         raise ValueError(f"the loader is {len(pkg.image)} bytes; stub {st.version} takes up to "
                          f"{package.LOADER_SIZE_OLD}: install the firmware update (stub {package.STUB_BIG_LOADER}) first")

@@ -12,7 +12,8 @@ use wp2_core::motion::{self, Hold, DESC_LEN, LEN, SAMPLES, SENSOR_GYRO};
 
 const E_PERM: i32 = -1;
 const E_AGAIN: i32 = -11;
-const E_NODEV: i32 = -19;
+// a model without the sensor (the Watch Pro 2 has no gyroscope): docs/abi-1.4.md, "Watch models"
+const E_NOTSUP: i32 = -95;
 
 static ACCEL: AtomicBool = AtomicBool::new(false);
 static GYRO: AtomicBool = AtomicBool::new(false);
@@ -39,7 +40,7 @@ pub fn request(sensor: u8, on: bool) -> i32 {
     if sensor != SENSOR_GYRO {
         ACCEL.store(on, Ordering::Release);
     } else if PROP_GYRO == 0 {
-        return E_NODEV;
+        return E_NOTSUP;
     } else {
         GYRO.store(on, Ordering::Release);
     }

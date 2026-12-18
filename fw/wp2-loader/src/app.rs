@@ -83,6 +83,12 @@ pub fn launch(slot: u8) -> Result<(), i32> {
     let mut file = [0u8; 0x2C];
     let mut scratch = [0u8; 0x200];
     let (block, h) = load::load(slot, &mut file, &mut scratch)?;
+    // an app declared for other watch models only (app_features!, docs/abi-1.4.md "Watch models"): the menu says Error -95
+    let image = unsafe { core::slice::from_raw_parts(block, h.image_size as usize) };
+    if !wp2_core::pkg::runs_on(image, crate::plat::HEAP_MODEL.model_id) {
+        unsafe { heap::free(RES, block) };
+        return Err(-95);
+    }
     let ram = stub_ram();
     ram.app_block = block as u32;
     ram.app_size = h.image_size;

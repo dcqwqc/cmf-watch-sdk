@@ -67,6 +67,10 @@ class PackageTest(unittest.TestCase):
         with_icon = icon.encode(96, 96, bytes(96 * 96 * 4))
         self.assertEqual(package.features(with_icon + b"WP2F\x02\0\0\0"), ["page"])
         self.assertEqual(package.features(with_icon), [])
+        self.assertEqual(package.models(bytes(16)), ["wp2", "wp3"])
+        self.assertEqual(package.models(b"WP2F\x01\0\0\0"), ["wp2", "wp3"])
+        self.assertEqual(package.models(b"WP2F\0\x02\0\0"), ["wp3"])
+        self.assertEqual(package.models(with_icon + b"WP2F\0\x01\0\0"), ["wp2"])
 
     def test_size_limits(self):
         self.assertEqual((package.APP_SIZE, package.LOADER_SIZE), (0x20000, 0x20000))

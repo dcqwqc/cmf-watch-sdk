@@ -288,7 +288,7 @@ pub fn file_close() {
 /// UI thread (lv::tick, a FILE record from lv_submit, wp2-core lvcmd::file): `/NAND:/wp2apps/<slot>_<name>`. A read lands in the batch
 /// buffer (`batch`). NAND is written synchronously, like `save`.
 pub fn file(cmd: wp2_core::lvcmd::FileCmd, batch: (*mut u8, usize)) -> i32 {
-    #[cfg(feature = "wp3")] return -22; // not ported to the Watch 3 Pro
+    #[cfg(feature = "wp3")] return crate::plat::E_NOTSUP; // not ported to the Watch 3 Pro
     use wp2_core::lvcmd::FileCmd;
     let Some(slot) = slot() else { return E_RANGE };
     let name = match cmd {

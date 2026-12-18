@@ -123,6 +123,13 @@ class InstallFlowTest(unittest.IsolatedAsyncioTestCase):
                 await install.install(s, data)
             self.assertFalse(any(c == install.BEGIN for c, _ in s.calls))
 
+    async def test_app_for_the_other_model_refused(self):
+        wp3_only = package.pack(b"WP2F\0\x02\0\0" + bytes(56), name="lab", version=1)
+        s = FakeSession(stub=10)
+        with self.assertRaisesRegex(ValueError, "runs on wp3 only; the watch is a wp2"):
+            await install.install(s, wp3_only)
+        self.assertFalse(any(c == install.BEGIN for c, _ in s.calls))
+
     async def test_info_empty_and_full(self):
         s = FakeSession({2: sample()[:64]})
         self.assertIsNone(await install.info(s, 0))

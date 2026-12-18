@@ -645,7 +645,7 @@ SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion(
   runs this sensor all the time, so the loader starts and stops nothing.
 - `gyroscope(true)`: the same events, and `motion()` carries the turning speed. The loader sets ux2sys `0x6E` to 1 from
   its UI tick and to 0 on exit, crash, force stop, view delete and `PAUSE` (on again on `RESUME`), one start per hold.
-  A gyroscope the stock's wrist gestures run is only read. `-19` on a Watch Pro 2.
+  A gyroscope the stock's wrist gestures run is only read. `-95` on a Watch Pro 2 (docs: "Watch models").
 - `motion()`: the batch behind the event, up to 5 samples at 25 a second, oldest first, `accel` in mg and `gyro` in
   0.1 °/s, the stock's axes and stored calibration. `gyro` false = those values are 0. The same `ms` twice = the same batch.
 - After the gyroscope switches, half a second passes without events: the sensor changes its ranges then.
@@ -666,3 +666,58 @@ SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion(
 `BUTTON`'s `x` tells the crown press (0) from the right swipe (`FROM_SWIPE`, 1). An app that owns back can call
 `Api::swipe_back(false)`: `Api::event` then drops the swipe's BUTTON, and only the crown press is back. The loader
 still sees the swipe's BUTTON read (CONSUMED), so a hung app is still stopped by it (`escape_due`).
+
+## Watch models (next loader, no ABI bump)
+
+One app package runs on every watch model: the CMF Watch Pro 2 (`wp2`, model id 1) and the CMF Watch 3 Pro (`wp3`,
+model id 2). The `Api` table and the `lv_submit` records are the same on both; each model has its own loader build
+(`wp2-loader`, `wp2-loader --features wp3`).
+
+### Calls a model lacks
+
+A loader answers every call its model does not implement with `-95` (ENOTSUP, the SDK's `E_UNSUPPORTED`), never with
+`-19` or `-22`: `-22` stays "malformed or an older loader", and `-19` stays `media_key`'s "no phone link". The SDK's
+typed calls map `-95` to their own `Unsupported` (`DisplayError`, `MemoryError`, `accent::UNSUPPORTED`). An app checks
+for it and leaves the feature off its screen.
+
+| Call | Watch Pro 2 | Watch 3 Pro |
+|---|---|---|
+| `gyroscope` | `-95` (no gyroscope) | yes |
+| `Class::Music` (the music tile) | yes | `-95` |
+| AUDIO, MIC | yes | `-95` |
+| FILE (`file_read`, `file_write`, `file_delete`, `emoji_read`) | yes | `-95` |
+| Memory arena | yes | `-95` (`MemoryError::Unsupported`) |
+| Direct display | yes | `DisplayError::Unsupported` |
+| Widget card, page, status bar | yes | no-op (nothing shows) |
+| `time().millis` | yes | always 0 |
+
+GPS, heart rate, `media_key`, accent and the accelerometer work on both. Before this change the Watch 3 Pro loader
+answered `-19` for the music tile, `-22` for audio, mic and FILE, and the Watch Pro 2 loader `-19` for `gyroscope`.
+
+### Declaring the models
+
+An app that is useless without one model's calls says so in its `app_features!` record (`.wp2info`, after the icon,
+or at image offset 0 without one):
+
+```text
+"WP2F", flags u8, models u8, 0, 0
+models: bit (model id - 1): 0x01 Watch Pro 2, 0x02 Watch 3 Pro; 0 = every model
+```
+
+SDK: `app_features!(flags, cmf_wp2_app::MODEL_WP2)`; `app_features!(flags)` leaves `models` at 0. Declare a model only
+when the app has nothing to show without its calls (`direct-cube` is `MODEL_WP2`); an app
+that merely loses a feature stays on every model and checks for `-95`. Drop the tag once the other loader implements
+the call.
+
+- `wp2apps info` lists `"models"` (an app's from the record, a loader's from header byte 0x38).
+- `wp2apps install` refuses an app whose models leave out the watch's (the stub's model byte, `StubVersion`) before
+  BEGIN: `<name> runs on wp3 only; the watch is a wp2`.
+- The loader refuses to start it too, for any other installer (a phone app): `app::launch` checks the loaded image
+  (`wp2_core::pkg::runs_on`), frees it and the menu shows `Error -95`. The row stays, so Delete still works.
+- An older loader and an older `wp2apps` ignore the byte: the app installs and runs, and its calls answer `-95` or
+  `-22`.
+- The package header is unchanged: its byte 0x38 names a loader's model only, and every stub refuses an app with a
+  non-zero byte there.
+
+Proof: `tests/test_models_e2e.py` (a Watch 3 Pro-only `hello` does not start on the Watch Pro 2 emulator),
+`tests/test_install.py`, `tests/test_package.py`, `wp2-core` `pkg::tests::model_record`.

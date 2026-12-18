@@ -3,7 +3,7 @@
 use crate::Api;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-pub const UNSUPPORTED: i32 = -95;
+pub const UNSUPPORTED: i32 = crate::E_UNSUPPORTED;
 pub const RESPONSE: usize = 124;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static mut REQUEST: [u8; 132] = [0; 132];

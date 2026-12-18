@@ -30,7 +30,7 @@ static REC: AtomicU32 = AtomicU32::new(0);
 static STREAM: AtomicU32 = AtomicU32::new(0);
 
 // app thread
-pub fn request(cmd: AudioCmd) -> i32 { #[cfg(feature = "wp3")] return -22; // not ported to the Watch 3 Pro
+pub fn request(cmd: AudioCmd) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_NOTSUP; // not ported to the Watch 3 Pro
     match cmd {
         AudioCmd::MicOpen => {
             ERROR.store(0, Ordering::Relaxed);

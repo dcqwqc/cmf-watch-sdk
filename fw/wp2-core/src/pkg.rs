@@ -119,6 +119,25 @@ pub fn features(d: &[u8]) -> u8 {
     }
 }
 
+/// Byte 5 of the record: the watch models the app runs on, bit `model_id - 1` (`model::Model::model_id`: 1 the
+/// Watch Pro 2, 2 the Watch 3 Pro). 0, or no record, = every model (docs/abi-1.4.md, "Watch models").
+pub fn models(d: &[u8]) -> u8 {
+    match d {
+        [b'W', b'P', b'2', b'F', _, m, ..] => *m,
+        _ => 0,
+    }
+}
+
+/// Whether a loaded app image declared this model, or none: the record after the icon, or at offset 0 without one.
+pub fn runs_on(image: &[u8], model_id: u32) -> bool {
+    let at = match image.get(..ICON_DESC) {
+        Some(d) if icon_ok(d.try_into().unwrap(), image.len() as u32) => ICON_DESC + ICON_BYTES as usize,
+        _ => 0,
+    };
+    let m = models(image.get(at..).unwrap_or(&[]));
+    m == 0 || (m >> (model_id - 1)) & 1 != 0
+}
+
 pub fn icon_ok(desc: &[u8; ICON_DESC], image_size: u32) -> bool {
     let half = |off: usize| u16::from_le_bytes([desc[off], desc[off + 1]]) as u32;
     &desc[..4] == b"WP2I"
@@ -199,6 +218,21 @@ mod tests {
         assert_eq!(features(b"WP2F\x03\0\0\0"), F_WIDGET | F_PAGE);
         assert_eq!(features(b"WP2I\x01\x05\0\0"), 0);
         assert_eq!(features(b"WP2"), 0);
+    }
+
+    #[test]
+    fn model_record() {
+        // no record, an old 0 byte: every model
+        assert!(runs_on(&[0; 32], 1) && runs_on(&[0; 32], 2));
+        assert!(runs_on(b"WP2F\x01\0\0\0", 2));
+        // Watch 3 Pro only (bit 1)
+        assert!(!runs_on(b"WP2F\0\x02\0\0", 1) && runs_on(b"WP2F\0\x02\0\0", 2));
+        // after the icon
+        let mut image = [0u8; ICON_DESC + ICON_BYTES as usize + 8];
+        image[..ICON_DESC].copy_from_slice(b"WP2I\x01\x05\x60\0\x60\0\0\0\0\0\0\0");
+        image[12..16].copy_from_slice(&ICON_BYTES.to_le_bytes());
+        image[ICON_DESC + ICON_BYTES as usize..].copy_from_slice(b"WP2F\0\x01\0\0");
+        assert!(runs_on(&image, 1) && !runs_on(&image, 2));
     }
 
     #[test]

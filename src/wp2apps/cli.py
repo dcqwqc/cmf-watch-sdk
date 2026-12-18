@@ -37,6 +37,7 @@ def cmd_info(args):
         "image_size": len(pkg.image), "crc32": f"{zlib.crc32(pkg.image):#010x}",
         "icon": icon.parse(pkg.image) is not None, "features": package.features(pkg.image),
         "widget_icons": len(pkg.widget_icons), "model": pkg.model,
+        "models": package.models(pkg.image) if pkg.kind == package.KIND_APP else [pkg.model],
     }, indent=2))
 
 

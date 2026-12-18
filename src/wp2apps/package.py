@@ -27,15 +27,28 @@ LOADER_MODELS = {"wp2": 0, "wp3": 2}
 
 
 WIDGET, PAGE = 1, 2  # app_features! flags (sdk cmf-wp2-app, wp2-core pkg.rs)
+# app_features! models, record byte 5: bit model_id - 1 (install.MODEL_WP2/WP3); 0 = every model
+APP_MODELS = {"wp2": 1, "wp3": 2}
 
 
-def features(image: bytes) -> list[str]:
-    """What the app declared with app_features!: the record after the icon, or at offset 0 without one."""
+def _declared(image: bytes, byte: int) -> int:
+    """A byte of the app_features! record: after the icon, or at offset 0 without one; 0 without a record."""
     at = 0
     if icon.parse(image) is not None:
         at = icon.DESC.size + icon.SIDE * icon.SIDE * 3
-    flags = image[at + 4] if image[at:at + 4] == b"WP2F" and len(image) > at + 4 else 0
+    rec = image[at:at + 8]
+    return rec[byte] if rec[:4] == b"WP2F" and len(rec) > byte else 0
+
+
+def features(image: bytes) -> list[str]:
+    flags = _declared(image, 4)
     return [name for bit, name in ((WIDGET, "widget"), (PAGE, "page")) if flags & bit]
+
+
+def models(image: bytes) -> list[str]:
+    """The watch models an app runs on (docs/abi-1.4.md, "Watch models")."""
+    bits = _declared(image, 5)
+    return [name for name, bit in APP_MODELS.items() if not bits or bits & bit]
 
 
 # Widget icons (docs/app-icons.md, "Widget icons"): a trailer after the relocation table, outside body_crc and the

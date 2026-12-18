@@ -477,7 +477,7 @@ impl Api {
 
     /// Turns the gyroscope on (`true`) or off for this app: [`MOTION`] events as with [`Api::accelerometer`], and
     /// [`Api::motion`] carries the turning speed too. Same lifecycle; one the stock's wrist gestures already run is
-    /// only read. Costs battery. `0`; `-19` on a watch without one (Watch Pro 2); `-22` on an
+    /// only read. Costs battery. `0`; [`E_UNSUPPORTED`] on a watch without one (Watch Pro 2); `-22` on an
     /// older loader.
     pub fn gyroscope(&self, on: bool) -> i32 {
         self.motion_sensor(if on { GYRO_ON } else { GYRO_OFF })
@@ -952,22 +952,37 @@ pub const WIDGET: u8 = 1;
 /// offers "Add page".
 pub const PAGE: u8 = 2;
 
+/// `app_features!` model: the app runs on the CMF Watch Pro 2.
+pub const MODEL_WP2: u8 = 1;
+/// `app_features!` model: the app runs on the CMF Watch 3 Pro.
+pub const MODEL_WP3: u8 = 2;
+
+/// What a loader answers for a call this watch model does not implement (yet): ENOTSUP. The Watch 3 Pro loader
+/// answers it for the music tile, audio, mic, FILE and memory arenas, the Watch Pro 2 one for the gyroscope (docs/abi-1.4.md,
+/// "Watch models"). Check for it and leave the feature out of the screen.
+pub const E_UNSUPPORTED: i32 = -95;
+
 /// Declares what the app offers beyond its menu row: `app_features!(cmf_wp2_app::WIDGET | cmf_wp2_app::PAGE);`
-/// (docs/app-guide.md, "Widget" and "Page"). Placed after the icon.
+/// (docs/app-guide.md, "Widget" and "Page"). Placed after the icon. A second argument limits the watch models
+/// (`app_features!(0, cmf_wp2_app::MODEL_WP3);`): only for an app that is useless without a model's own calls.
+/// Without it the app runs on every model; `wp2apps install` and the loader refuse it on another one.
 #[cfg(not(wp2_sim))]
 #[macro_export]
 macro_rules! app_features {
     ($flags:expr) => {
+        $crate::app_features!($flags, 0);
+    };
+    ($flags:expr, $models:expr) => {
         #[used]
         #[unsafe(link_section = ".wp2info.features")]
-        static WP2_FEATURES: [u8; 8] = [b'W', b'P', b'2', b'F', $flags, 0, 0, 0];
+        static WP2_FEATURES: [u8; 8] = [b'W', b'P', b'2', b'F', $flags, $models, 0, 0];
     };
 }
 
 #[cfg(wp2_sim)]
 #[macro_export]
 macro_rules! app_features {
-    ($flags:expr) => {};
+    ($flags:expr $(, $models:expr)?) => {};
 }
 
 #[cfg(target_os = "none")]

@@ -247,9 +247,9 @@ mod wp3 {
         pub const ARC_VALUE: usize = M.arc_value as usize;
     }
 
-    /// What an ABI call with no Watch 3 Pro implementation yet returns (the
-    /// music tile): -19 (ENODEV). Each is a milestone M3 item.
-    pub const E_NODEV: i32 = -19;
+    /// What every ABI call with no Watch 3 Pro implementation yet returns: -95 (ENOTSUP), the SDK's
+    /// `E_UNSUPPORTED` (docs/abi-1.4.md, "Watch models"). -19 stays the Watch Pro 2's "no phone link" of `media_key`.
+    pub const E_NOTSUP: i32 = -95;
     const E_IO: i32 = -5;
 
     /// ABI `time` on the UTC API (`utc_now`, `utc_zone_offset`): this image has no local-time RTC getter. The local
