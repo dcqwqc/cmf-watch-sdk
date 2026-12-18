@@ -217,6 +217,24 @@ def thumb_b_w(at: int, target: int) -> bytes:
     return _thumb_branch(at, target, 0x9000)
 
 
+# The resource versions app.bin checks at boot (ver_chk 0x1015A84C; a mismatch opens the "upgrade again" screen) and the
+# OTA installer compares a package's resource files with (it writes only those whose version differs): {u8 file id,
+# 3 pad, u32 version, bit 31 a flag} x 5 (docs/recon.md "Cinder: deleted stock apps")
+RES_VERSIONS = 0x101EAF18
+RES_E_ID, RES_E_EMPTY_VERSION = 14, 6
+
+
+def res_entry(app: bytes, file_id: int) -> int:
+    for at in range(RES_VERSIONS, RES_VERSIONS + 5 * 8, 8):
+        if app[at - APP_VBASE] == file_id:
+            return at
+    raise ValueError(f"no resource version for file id {file_id}")
+
+
+def res_version(app: bytes, file_id: int) -> int:
+    return struct.unpack_from("<I", app, res_entry(app, file_id) + 4 - APP_VBASE)[0] & 0x7FFFFFFF
+
+
 def put(app: bytearray, addr: int, old: bytes, new: bytes) -> None:
     off = addr - APP_VBASE
     if bytes(app[off:off + len(old)]) != old:
@@ -293,13 +311,14 @@ def _swap_hook(out: bytearray, at: int, target: int) -> int:
 
 def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, reserve: bool = True,
           weak: int | None = None, label: str | None = None, drop_views: tuple[str, ...] = (),
-          keep_widgets: tuple[int, ...] | None = None, _verify: bool = True) -> bytes:
+          keep_widgets: tuple[int, ...] | None = None, empty_res_e: bool = False, _verify: bool = True) -> bytes:
     """motor: stock vibrations at this many permille of their strength; reserve: the loader's heap reservation;
     weak: a fourth vibration level at this many permille; label: the firmware's name, "<version>-<label>" on the About page (add_label);
     drop_views: stock views (by name) whose entry in the stub's copy of the view table gets the stub's gone_view proc,
     which closes the view again at once (Cinder);
     keep_widgets: the only stock widgets (wgt_reg ids) cards may show, the other registry slots are cleared (the app
-    widget WGT_ID stays)."""
+    widget WGT_ID stays); empty_res_e: app.bin expects res_e at RES_E_EMPTY_VERSION, the version `ota-image
+    --empty-res-e` gives the empty res_e (Cinder)."""
     if _verify and not hashlib.sha256(app).hexdigest().startswith(STOCK_SHA256_PREFIX):
         raise ValueError("not the stock JX402 1.0.0.73 app.bin (sha256 mismatch)")
     if stub is not None and not reserve:
@@ -322,6 +341,10 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
         add_stub(out, stub, drop_views)
     if keep_widgets is not None:
         drop_widgets(out, keep_widgets)
+    if empty_res_e:
+        at = res_entry(out, RES_E_ID) + 4
+        old = struct.unpack_from("<I", out, at - APP_VBASE)[0]
+        put(out, at, struct.pack("<I", old), struct.pack("<I", old & 0x80000000 | RES_E_EMPTY_VERSION))
     out += bytes(-len(out) % 4)
     if label:
         add_label(out, app, label)

@@ -50,7 +50,8 @@ def build(folder: Path, ota: bool = False, version_code: int | None = None) -> l
         else:
             app = firmware.patch(stock_app(), stub.read_bytes(), motor=spec.get("motor"), weak=spec.get("weak"),
                                  label=name, drop_views=tuple(spec.get("drop_views", ())),
-                                 keep_widgets=tuple(spec["keep_widgets"]) if "keep_widgets" in spec else None)
+                                 keep_widgets=tuple(spec["keep_widgets"]) if "keep_widgets" in spec else None,
+                                 empty_res_e=spec.get("empty_res_e", False))
         (out / f"app-{model}.bin").write_bytes(app)
         built.append(out / f"app-{model}.bin")
         if ota:

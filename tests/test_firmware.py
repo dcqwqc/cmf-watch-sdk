@@ -309,7 +309,12 @@ class FirmwareTest(unittest.TestCase):
 
     @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
     def test_ota_image_empty_res_e(self):
-        app = firmware.patch(STOCK, fake_stub())
+        self.assertEqual(firmware.res_version(STOCK, firmware.RES_E_ID), 5)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "would skip"):
+            cli.ota_image(paths.firmware(), firmware.patch(STOCK, fake_stub()), Path(tmp), empty_res_e=True)
+        app = firmware.patch(STOCK, fake_stub(), empty_res_e=True)
+        self.assertEqual(firmware.res_version(app, firmware.RES_E_ID), 6)
+        self.assertEqual(firmware.res_version(app, 10), 0x49)  # the others stay
         with tempfile.TemporaryDirectory() as tmp:
             image = cli.ota_image(paths.firmware(), app, Path(tmp), empty_res_e=True)
             paths.fwkit("verify", image)
@@ -317,7 +322,7 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual((Path(tmp) / "u/raw/res_e.bin.bin").read_bytes(), cli.EMPTY_SDFS)
             xml = (Path(tmp) / "u/ota.xml").read_text()
             self.assertIn("<file_name>res_e.bin</file_name>\n\t\t<file_size>0x60</file_size>", xml)
-            self.assertRegex(xml, re.compile(r"res_e\.bin</file_name>(?:(?!</partition>).)*<version>5</version>", re.S))
+            self.assertRegex(xml, re.compile(r"res_e\.bin</file_name>(?:(?!</partition>).)*<version>0x6</version>", re.S))
             self.assertEqual(paths.app_from(image), app)
 
     def test_motor_hook_encoding(self):
