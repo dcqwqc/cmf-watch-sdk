@@ -205,7 +205,9 @@ pub fn flush(b: u32) {
     }
     let len = ((y1 + 1 - y0) * W * 2) as u32;
     crate::plat::load::sync_psram(unsafe { u.fb.add(y0 * W * 2) }, len);
-    let a = [x0, y0, x1, y1].map(|v| v as i32);
+    // absolute coordinates: the image is off 0 while the back swipe drags it (swipe.rs)
+    let dx = crate::swipe::offset();
+    let a = [x0 as i32 + dx, y0 as i32, x1 as i32 + dx, y1 as i32];
     stock!(LV_OBJ_INVALIDATE_AREA, fn(Obj, *const i32))(u.img, a.as_ptr());
     count(1, 1);
     count(2, len);

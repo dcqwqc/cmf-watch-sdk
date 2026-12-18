@@ -221,6 +221,10 @@ uv run --locked wp2apps install target/<name>.wp2app --address <UUID>
 - Leave, as in stock apps: in an app, the crown press or a right swipe sends `BUTTON` and returns to the "Custom
   Apps" menu (the app gets 1 s, then it is stopped). In the menu a right swipe goes back to the stock app list at
   the same scroll position and the crown press goes to the clock (`docs/recon.md`, "Back navigation").
+- A right drag that starts at the panel's left rim moves the app (or the menu) with the finger over black; let go
+  past a third of the width (or flick) and it slides out and goes back as above, else it springs back and the app
+  goes on. Not for an app that owns back, nor under a horizontal pager or the volume popup (`docs/abi-1.4.md`,
+  "Back swipe that follows the finger").
 
 ## 2. Platform facts
 
@@ -1097,7 +1101,9 @@ screen builder (`src/screen.rs`) is host-tested: each batch validates against th
   object scroll with the crown; `scroll_bar(list)` adds the round bar, which goes with `list` (`del` refuses the bar
   itself). **A roller takes the crown when it is created**: send `knob(...)` after creating it. A plain `obj` is
   scrollable by default: clear `Flag::Scrollable` before `knob(panel)` if you want `CROWN` events from it.
-- **A rightward drag across a slider is the stock back gesture** (`BUTTON`). Test sliders with leftward drags.
+- **A rightward drag across a slider is the stock back gesture** (`BUTTON`). Test sliders with leftward drags. A
+  drag that starts within 48 px of the left rim belongs to the back swipe that follows the finger: keep sliders off
+  the rim.
 - **Rollers: keep them short and not infinite, mostly with `F48M` on the selected row.** Every frame of a scroll,
   LVGL measures every row with the selected row's font, and infinite mode repeats the rows 7 times. The stock
   firmware gives `font48M` a 6-glyph cache (the 10 KiB default, it has no stock preset; `font32M` holds 73 glyphs).

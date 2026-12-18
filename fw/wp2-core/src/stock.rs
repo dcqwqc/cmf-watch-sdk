@@ -56,6 +56,8 @@ pub const LV_EVENT_GET_CODE: u32 = 0x101C4C9B;
 pub const LV_EVENT_GET_PARAM: u32 = 0x101C4CA3;
 // lv_point_t is two i32 here (LV_USE_LARGE_COORD)
 pub const LV_INDEV_GET_POINT: u32 = 0x101C4F57;
+// lv_indev_get_next(indev): NULL gives the first (the GUI loop 0x1018F8B0 walks them so); list head 0x3802B0B4
+pub const LV_INDEV_GET_NEXT: u32 = 0x10138F81;
 pub const LV_EVENT_GET_USER_DATA: u32 = 0x101C4CA7;
 pub const LV_OBJ_CREATE: u32 = 0x10127CFD;
 pub const LV_OBJ_CLEAR_FLAG: u32 = 0x10127E7D;

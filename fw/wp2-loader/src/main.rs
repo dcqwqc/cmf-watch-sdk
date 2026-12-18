@@ -41,13 +41,15 @@ mod storage;
 #[cfg(target_os = "none")]
 mod svc;
 #[cfg(target_os = "none")]
+mod swipe;
+#[cfg(target_os = "none")]
 mod ui;
 #[cfg(target_os = "none")]
 mod status;
 
 #[cfg(target_os = "none")]
 mod view {
-    use crate::{app, menu, motor, svc, ui};
+    use crate::{app, menu, motor, svc, swipe, ui};
     use core::ffi::c_void;
     use core::ptr::addr_of_mut;
     use core::sync::atomic::Ordering;
@@ -87,6 +89,8 @@ mod view {
         page: Option<u8>,
         // started from a row of the stock app list (LAUNCH_BACK): its end goes back there, not to this menu
         back: bool,
+        // the app got TOUCH_DOWN of the finger that is down now (the image or its LVGL root was pressed)
+        touching: bool,
     }
     const ASK_CLOSE: u8 = 1;
     const ASK_DELETE: u8 = 2;
@@ -107,6 +111,7 @@ mod view {
         woke_at: 0,
         page: None,
         back: false,
+        touching: false,
     };
 
     fn st() -> &'static mut Menu {
@@ -166,6 +171,7 @@ mod view {
                 0
             }
             DELETE => {
+                swipe::clear();
                 app::stop_app();
                 crate::display::set_suspended(false);
                 hold_face(false);
@@ -202,6 +208,11 @@ mod view {
     fn key(data: *mut c_void) {
         let code = unsafe { *(data as *const u32) };
         let Some(e) = map_key(code) else { return };
+        // the back key of a gesture that drags the frame (swipe.rs): the release decides, not the key
+        if code & 0xFFFF == KEY_BACK && swipe::owns_key(app::millis()) {
+            unsafe { *(data as *mut u8).add(4) = 1 };
+            return;
+        }
         let m = st();
         // on a page the keys stay with the stock, as on any card: the app has no "back"
         if !app::running() || m.page.is_some() {
@@ -220,6 +231,11 @@ mod view {
             unsafe { *(data as *mut u8).add(4) = 1 };
             return;
         }
+        button(m, e);
+        unsafe { *(data as *mut u8).add(4) = 1 };
+    }
+
+    fn button(m: &mut Menu, e: Event) {
         // an app that owns "back" and read the last BUTTON gets a fresh escape window per press (ABI 1.3)
         let owned_read = app::OWN_BACK.load(Ordering::Acquire) && app::CONSUMED.load(Ordering::Acquire);
         let arm = e.kind == BUTTON && (m.button_at == 0 || owned_read);
@@ -229,7 +245,41 @@ mod view {
             app::CONSUMED.store(false, Ordering::Release);
             m.button_at = app::millis() | 1;
         }
-        unsafe { *(data as *mut u8).add(4) = 1 };
+    }
+
+    // What a back swipe from the rim drags now (swipe.rs), NULL where the stock's back key would not close it either:
+    // the running app (not on a page, not one that owns back, not under a horizontal pager or the volume popup), or the
+    // menu (no app, no action sheet).
+    fn back_frame(m: &Menu) -> *mut c_void {
+        let none = core::ptr::null_mut();
+        if m.page.is_some() || m.asleep {
+            return none;
+        }
+        if !app::running() {
+            return if menu::lv::confirm_open() { none } else { menu::lv::container() };
+        }
+        if app::paused() || app::OWN_BACK.load(Ordering::Acquire) || crate::lv::hpager() || crate::music::popup() {
+            return none;
+        }
+        let root = crate::lv::root();
+        if root.is_null() { ui::image() } else { root }
+    }
+
+    // the swipe's frame is out (swipe.rs): back as the stock's back key goes, the app's BUTTON or the menu's pop
+    fn swiped_back(m: &mut Menu) {
+        if app::running() {
+            button(m, map_key(KEY_BACK).unwrap_or_default());
+        } else {
+            back_later();
+        }
+    }
+
+    fn touch_up(x: i32, y: i32) {
+        let c = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+        // a move still queued is this drag's: TOUCH_UP has its last point, and MOVE_AT is the next touch's soon
+        let _ = app::MOVE.compare_exchange(app::MOVE_QUEUED, app::MOVE_ENDED, Ordering::AcqRel, Ordering::Acquire);
+        app::MOVE_AT.store((c(x) as u16 as u32) << 16 | c(y) as u16 as u32, Ordering::Release);
+        to_app(Event { kind: TOUCH_UP, x: c(x), y: c(y), ..Event::default() });
     }
 
     // dropped while paused or on a full queue
@@ -266,12 +316,11 @@ mod view {
             return;
         }
         if code == ui::RELEASED {
-            // a move still queued is this drag's: TOUCH_UP has its last point, and MOVE_AT is the next touch's soon
-            let _ = app::MOVE.compare_exchange(app::MOVE_QUEUED, app::MOVE_ENDED, Ordering::AcqRel, Ordering::Acquire);
+            st().touching = false;
+            return touch_up(x, y);
         }
         app::MOVE_AT.store(at, Ordering::Release);
-        let kind = if code == ui::PRESSED { TOUCH_DOWN } else { TOUCH_UP };
-        to_app(Event { kind, x: c(x), y: c(y), ..Event::default() });
+        st().touching = to_app(Event { kind: TOUCH_DOWN, x: c(x), y: c(y), ..Event::default() });
     }
 
     // The stock view-stack pop (0x101897FC, the launcher's right swipe calls it after 0x101D7358, docs/recon.md
@@ -412,6 +461,16 @@ mod view {
     extern "C" fn tick(_timer: *mut c_void) {
         crate::lv::tick();
         let m = st();
+        match swipe::tick(app::millis(), back_frame(m)) {
+            // the finger is the frame's now: the app's touch ends there (LVGL sends its objects PRESS_LOST)
+            swipe::Step::Took(x, y) => {
+                if core::mem::take(&mut m.touching) {
+                    touch_up(x, y);
+                }
+            }
+            swipe::Step::Back => swiped_back(m),
+            swipe::Step::No => {}
+        }
         app::pause_tick();
         crate::display::tick();
         motor::watchdog();
@@ -432,8 +491,10 @@ mod view {
             let polled = app::POLLED_AT.load(Ordering::Relaxed);
             let escape = escape_due(owned, m.button_at, consumed, polled, app::millis());
             if exited.is_some() || escape {
-                app::stop_app();
                 let back = core::mem::take(&mut m.back);
+                // a frame swiped out stays out until the pop draws the list; else it is back in place for the menu
+                if back { swipe::forget() } else { swipe::reset() }
+                app::stop_app();
                 if let Some(code) = exited.filter(|&c| c != 0) {
                     show_app(false);
                     fail(m.launched, code); // stays on the menu, which shows the error

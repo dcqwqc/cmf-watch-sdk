@@ -667,6 +667,30 @@ SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion(
 `Api::swipe_back(false)`: `Api::event` then drops the swipe's BUTTON, and only the crown press is back. The loader
 still sees the swipe's BUTTON read (CONSUMED), so a hung app is still stopped by it (`escape_due`).
 
+## Back swipe that follows the finger (next loader, Watch Pro 2, no ABI bump)
+
+The stock's back swipe (`view_gesture`, key `0x71`) fires at the end of the swipe, too late to move anything with it
+(in the emulator a drag held still before the lift sends no key at all).
+The loader reads the pointer indev itself every UI tick (10 ms; the indev from `lv_indev_get_next` `0x10138F81`,
+`proc.state` at `+4`, `act_point` at `+8`), `fw/wp2-loader/src/swipe.rs`:
+
+- A touch that starts within 48 px of the panel's left rim (the rim of the circle at that row) and goes right by
+  16 px, more sideways than down, takes the finger (`wp2_core::swipe`). LVGL then waits for its release
+  (`lv_indev_wait_release`): the app's objects get `PRESS_LOST` and nothing more; an app that got `TOUCH_DOWN` (a
+  touch on the image or the root) gets `TOUCH_UP` at that point.
+- The frame follows the finger: `lv_obj_set_pos` of the app's image (canvas apps and direct display alike: both draw
+  into that image) or of its LVGL root, with the status bar on it; black shows on the left. Draws while it is off 0
+  are invalidated at the shifted place (`ui::flush`).
+- The release: past a third of the width, or at 900 px/s and more, the frame slides out (180 ms, ease-out) and the
+  loader goes back as the stock key would: the app gets `BUTTON` with `FROM_SWIPE` and the usual 1 s, then the menu
+  shows, or with `LAUNCH_BACK` the stock list comes straight back (the frame stays out until it does). Else it
+  springs back in 180 ms and the app goes on. The stock key of that swipe (and one within 500 ms after) is swallowed.
+- The menu moves the same way; out, it pops to the stock app list.
+- No drag where the right swipe is no plain "back" today: an app that owns back (`own_back`), a horizontal pager, the
+  volume popup, the app's page next to the face. A right swipe that starts away from the rim is the stock's as
+  before.
+- Cost (emulator): direct-cube held mid-drag for 3 s posts 55-56 fps, as without the drag.
+
 ## Watch models (next loader, no ABI bump)
 
 One app package runs on every watch model: the CMF Watch Pro 2 (`wp2`, model id 1) and the CMF Watch 3 Pro (`wp3`,

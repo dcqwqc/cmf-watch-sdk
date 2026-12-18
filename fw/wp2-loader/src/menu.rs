@@ -494,6 +494,11 @@ pub mod lv {
         u.confirm = c;
     }
 
+    /// the list's container (466 x 466 at 0, 0), what the back swipe drags (swipe.rs); NULL before build
+    pub fn container() -> Obj {
+        ui().cont
+    }
+
     pub fn confirm_open() -> bool {
         !ui().confirm.is_null()
     }
