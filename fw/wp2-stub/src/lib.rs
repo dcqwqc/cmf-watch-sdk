@@ -5,6 +5,7 @@
 pub mod applist;
 pub mod ble;
 pub mod card;
+pub mod emoji;
 pub mod view;
 pub mod wfguard;
 pub mod wfimg;
@@ -44,6 +45,8 @@ pub struct StubHeader {
     pub wake: extern "C" fn() -> u32,
     /// version 5: the Grid View style's layout (applist.rs)
     pub applist_grid_layout: extern "C" fn(*mut u8) -> i32,
+    /// version 6: replaces `bl fs_open` in the stock emoji font open (emoji.rs)
+    pub emoji_open: extern "C" fn(*mut u8, *const u8, u32) -> i32,
 }
 
 unsafe impl Sync for StubHeader {}
@@ -51,7 +54,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 5,
+    version: 6,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -70,6 +73,7 @@ pub const HEADER: StubHeader = StubHeader {
     source: wfsrc::wp2_source,
     wake: wfproc::wp2_wake,
     applist_grid_layout: applist::wp2_applist_grid,
+    emoji_open: emoji::wp2_emoji_open,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

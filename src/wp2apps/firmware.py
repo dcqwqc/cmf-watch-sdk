@@ -28,6 +28,8 @@ STUB_HEADER_V3 = struct.Struct("<4sIIIIIII5I5I")
 STUB_HEADER_V4 = struct.Struct("<4sIIIIIII5I5II")
 # header version 5 adds the Grid View layout (fw/wp2-stub/src/applist.rs)
 STUB_HEADER_V5 = struct.Struct("<4sIIIIIII5I5III")
+# header version 6 adds the emoji pack's font open (fw/wp2-stub/src/emoji.rs, docs/emoji.md)
+STUB_HEADER_V6 = struct.Struct("<4sIIIIIII5I5IIII")
 VIEW_TABLE, VIEW_TABLE_END = 0x100004B8, 0x100013E8
 # 0x101461AC and 0x10055458 hold the same values but bound neighbouring tables (docs/recon.md)
 VIEW_START_LITERALS = (0x1018BC24, 0x1018DF3C)
@@ -60,6 +62,9 @@ SOURCE_UNKNOWN, STOCK_SOURCE_UNKNOWN = 0x100DAACC, bytes.fromhex("6ff00f00")
 # the launcher's late-resume (message 0x28): `bl` of the return-to-face check, right before AOD exit 0x10067828
 # (docs/recon.md, "Screen wake")
 WAKE_CALL, STOCK_RESUME = 0x1005E1B0, 0x100C286C
+# `bl fs_open` in the stock emoji font open FUN_10182950, the only place emoji28.font is opened for drawing
+# (docs/emoji.md)
+EMOJI_OPEN_CALL, STOCK_FS_OPEN = 0x101829A8, 0x10107030
 # the watch face guard's hooks in the order of both stub headers
 WF_BOOT, WF_SAVED, POWER_DOWN, FORCED_REBOOT, WF_PARSE = range(5)
 # (bl site, its stock target, hook), docs/recon.md "Watch face boot guard"
@@ -315,14 +320,16 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
 
 def add_stub(out: bytearray, stub: bytes) -> None:
     version = struct.unpack_from("<I", stub, 4)[0]
-    header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5}.get(version, STUB_HEADER)
+    header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5,
+              6: STUB_HEADER_V6}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
-    types, proc_list, image_cf, image_unpack, source, wake, grid = (*rest[5:], 0, 0, 0, 0, 0, 0, 0)[:7]
+    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji = (*rest[5:], 0, 0, 0, 0, 0, 0, 0, 0)[:8]
     base = APP_VBASE + STUB_OFFSET
-    code = (boot, view_proc) + tuple(p for p in (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid) if p)
+    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji)
+    code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if widget:
@@ -367,6 +374,8 @@ def add_stub(out: bytearray, stub: bytes) -> None:
         put(out, SOURCE_UNKNOWN, STOCK_SOURCE_UNKNOWN, thumb_b_w(SOURCE_UNKNOWN, source & ~1))
     if wake:
         put(out, WAKE_CALL, thumb_bl(WAKE_CALL, STOCK_RESUME), thumb_bl(WAKE_CALL, wake & ~1))
+    if emoji:
+        put(out, EMOJI_OPEN_CALL, thumb_bl(EMOJI_OPEN_CALL, STOCK_FS_OPEN), thumb_bl(EMOJI_OPEN_CALL, emoji & ~1))
     if types:
         for lit in PROC_TYPES_LITERALS:
             put(out, lit, struct.pack("<I", PROC_TYPES), struct.pack("<I", types))

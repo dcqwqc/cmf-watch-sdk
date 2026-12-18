@@ -1128,3 +1128,16 @@ becomes `bl thunk`, thunk `ldr rD,[pc,#0]; bx lr; .word "<version>-fmc"` (the pa
 before, so its lr is saved). The info pool word is never patched: it feeds `AT GETVERSION` too (tried in the
 emulator: `GETVERSION:1.0.1.77-fmc`). Emulator (virtual BLE only): both models show the label on the About page,
 `AT GETVERSION` answers the stock version, and three boots each are clean.
+
+## Emoji font (stub 15, docs/emoji.md)
+
+| Item | Value | Confidence |
+|---|---|---|
+| Who opens it | `FUN_100DF9A0(lv_font_t *, path)`: for `/NAND:C/sans32.font` (`0x10201DEE`) `FUN_10185A38(font, "/NAND:C/emoji28.font")` → `FUN_10182950(path)`, then `FUN_10185BBC(font, 0x56D7, 0x1F53E)` | high |
+| Path string | one copy at `0x10201DD9`; literals `0x100DFA14` (font open), `0x1006AA88` (message msgbox), `0x1009684C` (btcall), `0x101EACC0` (cache size table `{path, size}`: emoji28 `0x6000`, sans32 and font32M `0xA000`) | high |
+| Split | code points above `0x1F2FF` (`0x10185BAC`) go to the emoji font (`FUN_10185ABC`), the rest to the text font | high |
+| Open `FUN_10182950` | single object `0x380436F8` (`+0x48` open, `+0x4C` refs, `+0x30` index, `+0x34` count); `fs_open` at `0x101829A8`, size by seek to end, 16-byte header, `count · 16` index from heap `0x38002234` (`FUN_101825C4`), glyph cache `FUN_101827CC` sized by `FUN_10182770` (table by path, else min(file size, default)) | high |
+| File mapping | `FUN_101D73AA` returns 0: pixels are read per glyph with seek + read (`FUN_10182C70`), never mapped, so the file may sit on the FAT | high |
+| Stand-in | `FUN_10185BBC(font, 0x56D7, 0x1F53E)` after the open: text font stand-in U+56D7, emoji stand-in U+1F53E loaded into the cache (`FUN_10182C70`); a font without it logs `wrong default emoji code, not found` and its first glyph stands in | high (emulator) |
+| When | once at boot (UART `open bitmap emoji font failed` at ~4.5 s when the file is missing; the font then has no emoji, nothing else fails) | high (emulator) |
+| Emulator | stock `emoji28.font` in the fixtures: 52 entries, 141 248 B, first `0x1F3BE`. A 54-entry font on `/NAND:/` opens after a reboot and the reader returns its pixels byte for byte (2026-12-17). A hand-made message popup (`FUN_100C45A4` + `msgbox_cache_popup(0x105)`) trips the virtual watchdog, with or without emoji; glyph pixels in the cache are not 64-byte aligned (`0x4006C020` stop) | high |

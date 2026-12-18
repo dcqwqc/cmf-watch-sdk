@@ -11,7 +11,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths
+from . import blegatt, build, channel, emoji, firmware, h4, icon, install, link, package, paths
 
 
 def cmd_pack(args):
@@ -224,6 +224,30 @@ def cmd_widget(args):
 def cmd_remove(args):
     asyncio.run(with_watch(args, lambda s: install.remove(s, args.slot)))
     print(json.dumps({"removed": slot_name(args.slot)}))
+
+
+def cmd_emoji(args):
+    if args.action == "pack":
+        glyphs, skipped = emoji.from_dir(args.folder)
+        data = emoji.build(glyphs)
+        args.output.write_bytes(data)
+        print(json.dumps({"glyphs": len(glyphs), "bytes": len(data), "skipped": skipped}))
+        return
+
+    async def run(s):
+        result = {"removed": "emoji"} if args.action == "remove" else {"installed": "emoji"}
+        if args.action == "install":
+            result["glyphs"] = await emoji.install(s, args.pack.read_bytes())
+        else:
+            await emoji.remove(s)
+        if args.reboot:
+            try:
+                await s.at("AT REBOOT", timeout=3)
+            except TimeoutError:
+                pass  # the reply may die with the link
+        result["shows"] = "now: the watch restarts" if args.reboot else "after the watch restarts"
+        return result
+    print(json.dumps(asyncio.run(with_watch(args, run))))
 
 
 def cmd_list(args):
@@ -487,6 +511,23 @@ def parser():
     where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
     where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
     sub.set_defaults(handler=cmd_widget)
+    emoji_cmd = commands.add_parser("emoji", help="Emoji pack for the stock notifications (stub 15, Watch Pro 2, "
+                                                  "docs/emoji.md)")
+    actions = emoji_cmd.add_subparsers(dest="action", required=True)
+    sub = actions.add_parser("pack", help="Build a pack from <code point>.png files (e.g. Twemoji's 1f308.png)")
+    sub.add_argument("folder", type=Path)
+    sub.add_argument("--output", type=Path, required=True)
+    sub.set_defaults(handler=cmd_emoji)
+    for name, help_ in (("install", "Install a pack over BLE; the watch draws it from its next start"),
+                        ("remove", "Delete the pack: the stock emoji from the next start")):
+        sub = actions.add_parser(name, help=help_)
+        if name == "install":
+            sub.add_argument("pack", type=Path)
+        sub.add_argument("--reboot", action="store_true", help="restart the watch afterwards (AT REBOOT)")
+        where = sub.add_mutually_exclusive_group(required=True)
+        where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
+        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+        sub.set_defaults(handler=cmd_emoji)
     scan = commands.add_parser("scan", help="List nearby CMF watches (read-only; address redacted by default)")
     scan.add_argument("--timeout", type=float, default=5.0)
     scan.add_argument("--show-address", action="store_true")

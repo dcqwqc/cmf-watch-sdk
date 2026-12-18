@@ -28,9 +28,13 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 13 = a type 5 face widget (Briqbot) plays clip 1 again from its first frame on every screen wake (wfproc.rs,
 //      StubRam::wakes); stub header version 4
 // 14 = Grid View: the Custom Apps icon first in the stock app list's grid style (applist.rs); stub header version 5
-pub const STUB_VERSION: u32 = 14;
+// 15 = emoji pack: BEGIN/DELETE of EMOJI_SLOT, the stock text font draws its emoji from M.pkg (docs/emoji.md);
+//      stub header version 6
+pub const STUB_VERSION: u32 = 15;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
+// stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
+pub const EMOJI_SLOT: u8 = 0xFD;
 pub const STUB_RAM: u32 = 0x3871_EEC0;
 pub const STUB_RAM_SIZE: u32 = 0x1000;
 // stub 11: 128 KiB. A budget, not a reserve: the stub allocates exactly the image from ResFbHeap, and only while the
@@ -77,7 +81,11 @@ pub const WIDGET_TITLE: usize = 24;
 fn file_path(slot: u8, ext: &[u8; 3]) -> [u8; 24] {
     let mut path = [0u8; 24];
     // hex: 0..7 keep the names of stubs before 8
-    let name = if slot == LOADER_SLOT { b'L' } else { b"0123456789ABCDEF"[usize::from(slot & 15)] };
+    let name = match slot {
+        LOADER_SLOT => b'L',
+        EMOJI_SLOT => b'M',
+        _ => b"0123456789ABCDEF"[usize::from(slot & 15)],
+    };
     let dir = &DIR[..DIR.len() - 1];
     path[..dir.len()].copy_from_slice(dir);
     path[dir.len()] = b'/';
@@ -221,6 +229,7 @@ mod tests {
     #[test]
     fn slot_paths() {
         assert_eq!(&slot_path(LOADER_SLOT, false)[..21], b"/NAND:/wp2apps/L.pkg\0");
+        assert_eq!(&slot_path(EMOJI_SLOT, false)[..21], b"/NAND:/wp2apps/M.pkg\0");
         assert_eq!(&slot_path(3, true)[..21], b"/NAND:/wp2apps/3.tmp\0");
         assert!(slot_path(3, true)[21..].iter().all(|&b| b == 0));
         assert_eq!(&DIR[..], b"/NAND:/wp2apps\0");

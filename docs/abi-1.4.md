@@ -500,8 +500,8 @@ byte); 2 write (replaces), 3 append, `rest`
 
 ## Emoji (loader 6, no ABI bump)
 
-`Api::emoji_read(skip, buf)` reads the stock emoji font `/NAND:C/emoji28.font` (read-only: the 52 emoji the stock
-notifications draw) from byte `skip`. FILE `cmd` 5 with the name `emoji`; `-22` on an older loader.
+`Api::emoji_read(skip, buf)` reads the emoji font the stock notifications draw from byte `skip`: the installed emoji
+pack (`/NAND:/wp2apps/M.pkg`, [emoji.md](emoji.md)) or else the stock `/NAND:C/emoji28.font` (52 emoji). FILE `cmd` 5 with the name `emoji`; `-22` on an older loader.
 `cmf_wp2_ui` draws them in text and offers an emoji keyboard.
 
 ## Audio (loader of 2026-11-21, no ABI bump)

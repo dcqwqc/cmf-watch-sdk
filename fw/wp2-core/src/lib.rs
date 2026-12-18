@@ -4,6 +4,7 @@ pub mod aes;
 pub mod accent;
 pub mod cards;
 pub mod chan;
+pub mod emoji;
 pub mod etc2;
 pub mod events;
 pub mod font8x8;

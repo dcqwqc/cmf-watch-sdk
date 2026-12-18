@@ -16,7 +16,7 @@ use wp2_core::aes;
 use wp2_core::chan::MSG_MAX;
 use wp2_core::layout::{
     blob_path, data_path, slot_path, widget_path, StubRam, APP_PAUSED, APP_SIZE, APP_V11, DIR, LOADER_ABI_MINOR,
-    LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
+    EMOJI_SLOT, LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
 };
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{check_slot, crc32, file_size, parse_header, HEADER_SIZE, KIND_APP};
@@ -243,6 +243,8 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             out[6] = MODEL_ID;
             7
         }
+        // no emoji pack on this model yet (docs/emoji.md): its slot is refused as before stub 15
+        Ok(Request::Begin { slot: EMOJI_SLOT, .. } | Request::Delete(EMOJI_SLOT)) => status(out, Status::BadRequest),
         Ok(Request::Begin { slot, size, crc }) => status(out, begin(ram, slot, size, crc)),
         Ok(Request::Data { offset, bytes }) => {
             let s = data(ram, offset, bytes);

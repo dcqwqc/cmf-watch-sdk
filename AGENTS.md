@@ -34,6 +34,7 @@ docs/firmwares.md how firmwares are laid out, built and added
 docs/storage-inspection.md read-only storage/app-catalog service (Storage::open probes for it)
 docs/accent-color.md the active watch face's accent color (Accent::open; wire format, palette, agent notes)
 docs/bitmap-assets.md bitmap assets and phone-to-watch image streaming (wire format, limits, receiver)
+docs/emoji.md emoji pack for the stock notifications (format, install slot, stub hook)
 docs/emulator-windows.md Windows emulator setup and the scripts/emu-demo-windows.py driver
 src/wp2apps/  Python CLI: package, inspect and install apps
 sdk/          Rust workspace: cmf-wp2-app crate and example apps
