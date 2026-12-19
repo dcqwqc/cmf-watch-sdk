@@ -24,6 +24,8 @@ const CREATE: usize = 0x101D_72F5; // ui_view_create(id, presenter, flags): asyn
 const SET_HIDDEN: usize = 0x1018_C3BD; // (id, hidden), ui_service thread
 const SET_DRAG_POS: usize = 0x1018_BFA9; // (id, x, y)
 const DISP_XRES: usize = 0x1018_E209;
+// (x, y): where the focused view is, for the touch's coordinates; the focus update sets it to the view's corner
+const INPUT_ORIGIN: usize = 0x1018_E931;
 const INDEV_ACT: u32 = 0x3802_AED4; // LVGL's indev_act: set while LVGL processes an input device
 // lv_indev_t (8.3): driver at +0 (its type, u8, at +0: 1 = pointer), proc.state (u8, 1 = pressed) at +4
 const POINTER: u8 = 1;
@@ -171,6 +173,8 @@ pub fn finish(ram: &mut StubRam) {
     let top = underlay::stack_top();
     if top == new && underlay::alive(new) {
         show(new, 0);
+        // it took the focus off its place (underlay::focus): touches are offset from there until now
+        stock!(INPUT_ORIGIN, fn(i32, i32) -> ())(0, 0);
         underlay::close(&mut ram.open_under);
     } else if top == old {
         stock!(SET_DRAG_POS, fn(u32, i32, i32) -> i32)(old as u32, 0, 0);
