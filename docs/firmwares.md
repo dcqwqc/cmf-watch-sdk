@@ -33,6 +33,7 @@ empty_res_e = true       # optional, with --ota: res_e (Exercise videos) as an e
 quiet_hog = true         # optional: no "run time" printk from PendSV (figOS)
 blob = "target/x.bin"    # optional: a file put on NOR at blob_at, after app.bin, read in place (figOS's fonts)
 blob_at = 0x10270000
+nand2 = true             # optional: the rest of res_e is /NAND2:, a FAT volume the stub mounts (below)
 res_e = { "L.pkg" = "target/loader.wp2app" }  # optional: files packed as SDFS into res_e, read via /NAND:E/<name> (figOS: S.pkg)
 
 [wp3]                    # Watch 3 Pro, stock 1.0.1.77
@@ -80,6 +81,17 @@ stub's `cards_read` (`card::wp2_cards_read`) drops those widgets and the view ca
 reads the card list, so no placeholder and no dead page shows. `empty_res_e` ships res_e as an empty SDFS (the release workflow: `ota-image --empty-res-e`): the OTA image
 is 18 MB instead of 57 MB and the watch overwrites the 59 MB of Exercise videos. res_e goes out as version 6 and Cinder's app.bin expects 6: app.bin checks each resource partition's version against its own table at boot, and the installer writes only a file whose version differs from the running app's table (docs/recon.md). The code of the deleted apps stays in
 `app.bin`, unreachable. Findings: docs/recon.md "Cinder: deleted stock apps".
+
+`nand2 = true` (Cinder) turns the rest of res_e into `/NAND2:`, a 56 MiB FAT volume: FatFs volume 3 is named `NAND2`
+and the stub mounts it at the face's first load, never formatting it itself. A host formats a blank one once:
+`wp2apps volume --format --address …` (`volume` alone answers `none`, `blank`, `mounted`, `blocked` for a res_e SDFS
+that reaches past the volume's start at 8 MiB, or `pending`). The format also moves the installed apps: every app
+slot's file (`<slot>.pkg`, `.dat`, `.wgt`, `.psh`, `.own`, `<slot>_<name>`) goes from `/NAND:/wp2apps` to
+`/NAND2:/wp2apps`, and from then on installs, data and widgets live there (stub 28, `layout::apps_dir`,
+`StubRam::apps_root`). The loader (`L.pkg`), shell, emoji pack and settings files stay on `/NAND:`. The stub says
+`/NAND2:` only while no app slot's file is left on `/NAND:`: a move refused while an app runs, or cut short, leaves
+the apps where they were (`pending`), and the next `--format` finishes it. The loader must be from the same change
+(it reads `apps_root` only from stub 28). Findings: docs/recon.md "res_e as a second FAT volume".
 
 ## Interactive back swipe (Cinder)
 

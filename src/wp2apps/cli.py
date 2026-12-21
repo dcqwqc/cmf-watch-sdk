@@ -263,6 +263,15 @@ def cmd_remove(args):
     print(json.dumps({"removed": slot_name(args.slot)}))
 
 
+def cmd_volume(args):
+    async def run(s):
+        before = await install.volume(s)
+        if args.format and before in ("blank", "pending"):
+            return {"before": before, "state": await install.volume(s, format_=True)}
+        return {"state": before}
+    print(json.dumps(asyncio.run(with_watch(args, run))))
+
+
 def cmd_emoji(args):
     if args.action == "pack":
         glyphs, skipped = emoji.from_dir(args.folder)
@@ -568,6 +577,14 @@ def parser():
         where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
         where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
         sub.set_defaults(handler=cmd_emoji)
+    vol = commands.add_parser("volume", help="/NAND2:, the FAT volume in res_e (Cinder): its state; --format makes it "
+                                             "where there is none yet")
+    vol.add_argument("--format", action="store_true", help="format a blank volume and move the apps there (a volume "
+                                                           "with a FAT is never formatted again)")
+    where = vol.add_mutually_exclusive_group(required=True)
+    where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
+    where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+    vol.set_defaults(handler=cmd_volume)
     scan = commands.add_parser("scan", help="List nearby CMF watches (read-only; address redacted by default)")
     scan.add_argument("--timeout", type=float, default=5.0)
     scan.add_argument("--show-address", action="store_true")

@@ -1260,7 +1260,29 @@ Space (recon only): the OTA writes only partitions the watch's own table has (`c
 writable `/NAND:`, res_a 10 MB, font 12 MB, res_b 8 MB, fw0_temp 3.5 MB) is not in the OTA image. Giving res_e's
 64 MB to apps means rewriting that table from code on the watch and reformatting udisk (installed apps lost), with
 a brick risk if it goes wrong. A safer use of the freed area: res_e stays read-only but carries an SDFS of our own
-(preinstalled apps or assets) written by the OTA as above.
+(preinstalled apps or assets) written by the OTA as above. Built instead: a FAT volume past that SDFS, "res_e as a second FAT volume".
+
+## res_e as a second FAT volume
+
+Static (Ghidra, capstone) on WP2 `1.0.0.73` and WP3 `1.0.1.77`, then the WP2 emulator (2026-12-21). Built as
+`/NAND2:` in Cinder: `firmware.patch(nand2=True)`, stub `nand2.rs`, `wp2apps volume`; e2e `tests/test_nand2_e2e.py`.
+No partition-table change: the FAT lives in res_e's own 64 MB, past the SDFS res_e still carries.
+
+| Item | Finding | Confidence |
+|---|---|---|
+| WP3 `/NAND2:` | `spinand_disk_init` `0x100F5910` registers disk `"NAND"` (partition `(2, 0x28)`) and `"NAND2"` (`(2, 0x0F)`, res_f) with one ops table; FatFs `VolumeStr` `0x1022FFB4` has a sixth entry `NAND2`; `fs_manager_init` `0x1015810C` mounts it at `/NAND2:`. Nothing res_f-specific | high (static) |
+| Partition lookup | `partition_get(storage, file_id)` `0x100F727C` returns entry + 0x10: `+0xC` offset, `+0x10` size (bytes). res_e `(2, 14)`: `0x2480000`, `0x4000000`. Logs `found write part %d for file_id` on every call (not a write guard) | high (emulator) |
+| NAND disk | stock `"NAND"` disk_info `0x380019E8` (udisk): `+8` name, `+0xC` sector size 0x200, `+0x10` start sector, `+0x14` count, `+0x18` ops `0x38001A08`. The ops read `0x100F4FA0`/write `0x100F4FD8` check only the record's own count, then address the spinand device at `(start + sector) << 9`: the logical space SDFS reads res_e from. A copy with res_e's start and count is a disk over res_e | high (emulator) |
+| Disk calls | `disk_access_register` `0x100F4F08` (refuses a taken name), `disk_access_get_di(name)` `0x100F4EAC`, `disk_access_read(name, buf, sector, n)` **`0x101BB772`** (not `0x101BB778`, which is inside it: calling there faults), `disk_access_write` `0x101BB7A0`, `disk_access_ioctl` `0x101BB7CE` (5 = sync) | high (emulator) |
+| FatFs names | `VolumeStr` `0x101FB1C0` and the diskio name table `0x101FB1D8`: NOR, NAND, PSRAM, USB, SD. Only NAND has a disk on WP2. Volume 3 (`"USB"` `0x1023C948`, words `0x101FB1CC`, `0x101FB1E4`) becomes `"NAND2"` by pointing both words at a string appended to app.bin (`firmware.NAND2_TABLES`); `fs_manager_init` `0x1014B7C8` uses its own table `0x101FB9C8` and still skips `"USB"` | high (emulator) |
+| Mount | `fs_mount(fs_mount_t *)` `0x101077FC`: {`+8` type 0 = FAT, `+0xC` mount point, `+0x10` FATFS (0x250 B), `+0x20` flags}; -EBUSY for a taken mount point. The FAT mount op `0x10107A84` runs `f_mkfs` `0x101241C4` (FAT, SFD, 512 B work on its stack) on `FR_NO_FILESYSTEM` unless flag bit 0 (NO_FORMAT) | high (static + emulator) |
+| Boot check | `_res_file_check` `0x100F5DF8` reads res_e's sector 0 (needs `"sdfs.bin"`), sums the entry table and each listed file's data, nothing else. SDFS header: `+0xC` count, `+0x10` total size (stock res_e `0x380DE00`, Cinder's empty one `0x40`) | high (emulator) |
+| FAT over SDFS data | stock res_e (19 videos), FAT at +16 MiB: the next boot fails `/NAND:E check`, `res_chk` set, the "upgrade again" screen | high (emulator) |
+| FAT past the SDFS | empty SDFS, FAT at +8 MiB (56 MiB): format in the BLE thread (`wewear_read`, 12 KiB stack), write, read, `system_reset`: `/NAND:E check ok`, mounted again with NO_FORMAT at the face's first load, file intact | high (emulator e2e) |
+| Stub | `nand2::mount` from `wp2_wf_boot` (ui_service, after the stock mounts): gate = volume 3's name is `NAND2`; read res_e's SDFS header through the new disk; `Blocked` when its size passes `RESERVE` (8 MiB, the build refuses a bigger res_e), else the disk moves to `res_e + RESERVE` and mounts with NO_FORMAT. Allocations: `0x10146A3D(size)` (zeroed), free `0x101CE04B`; disk 0x20 B and mount + FATFS 0x274 B, kept for the boot | high (emulator e2e) |
+| Apps on `/NAND2:` | stub 28: `nand2::mount(format)` moves every app slot's file (`name_slot(name[0])`, then `.` or `_`) from `/NAND:/wp2apps` to `/NAND2:/wp2apps` (copy, then unlink, a batch per directory pass; `fs_opendir/readdir/closedir` `0x10107D08/0x10107E08/0x10107AE8`) and sets `StubRam::apps_root` only when none is left; `layout::apps_dir` (stub, loader through `wp2_apps_nand2`) builds every app slot's path from it. Emulator e2e: hello installed before the format moves, a later install lands on `/NAND2:`, both match their packages byte for byte (sampled every 2 KiB), hello starts from its row after a reboot | high (emulator e2e) |
+| FTL write cache | a copy that alternates `/NAND:` reads with `/NAND2:` writes (512 or 256 B) leaves the old res_e bytes (the videos' JPEG tables) in every sector but the last one `f_close` flushed; the same writes from one thread with no read in between land. The disk ops hold no state, so the loss is in the spinand layer under both volumes. `nand2::copy` therefore syncs (`fs_sync` `0x101073A5`) after every 4 KiB heap chunk. An install writes 128 B per packet with the file open between packets and passed e2e; its CRC re-read (`ble::verify`) turns such a loss into a failed install. The loader's app-data writes are one open-write-close each | high (emulator e2e) |
+| Risks (watch) | an OTA with another res_e version rewrites res_e from its start: one bigger than 8 MiB (stock, FMC: 57 MB) destroys the FAT; back on Cinder the volume is `blank` and stays so until a host formats it. Real NAND wear, bad blocks and power loss during FAT writes are not tested; whether a factory reset clears the volume is unknown | medium |
 
 ## Cinder: interactive back swipe
 

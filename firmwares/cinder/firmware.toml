@@ -50,3 +50,6 @@ keep_widgets = [0x00, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x44, 0x45, 0x46, 0x47
 # res_e (19 Exercise videos, 59 MB, read only by the deleted Exercise views) goes out as an empty SDFS, so the watch
 # overwrites it. The release workflow passes the same as `ota-image --empty-res-e`.
 empty_res_e = true
+# the rest of res_e is /NAND2:, a FAT volume the stub mounts (docs/recon.md "res_e as a second FAT volume"); a host
+# formats it once: `wp2apps volume --format`
+nand2 = true

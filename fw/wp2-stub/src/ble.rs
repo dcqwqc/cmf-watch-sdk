@@ -4,7 +4,7 @@ use core::sync::atomic::Ordering;
 use wp2_core::fs::{self, File};
 use wp2_core::chan::{listening, session_word, MSG_MAX};
 use wp2_core::layout::{
-    blob_path, data_path, slot_path, widget_path, stub_ram, StubRam, APP_PAUSED, APP_SIZE, APP_V11, DIR, EMOJI_SLOT,
+    blob_path, data_path, slot_path, widget_path, stub_ram, StubRam, APP_PAUSED, APP_SIZE, APP_V11, EMOJI_SLOT,
     LOADER_ABI_MINOR, LOADER_SIZE,
     LOADER_SLOT, SHELL_SIZE, SHELL_SLOT, STUB_VERSION, WASM_SLOT, FACE_PATH,
 };
@@ -228,6 +228,12 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             3
         }
         Ok(Request::Push { slot, kind, data }) => push(ram, slot, kind, data, out),
+        // status, the volume's state (nand2.rs State)
+        Ok(r @ (Request::Volume | Request::Format)) => {
+            out[0] = Status::Ok as u8;
+            out[1] = crate::nand2::mount(matches!(r, Request::Format)) as u8;
+            2
+        }
     }
 }
 
@@ -412,7 +418,7 @@ fn begin(ram: &mut StubRam, slot: u8, size: u32, crc: u32) -> Status {
         return Status::BadRequest;
     }
     abort(ram);
-    let rc = fs::mkdir(DIR);
+    let rc = fs::mkdir(wp2_core::layout::apps_dir(slot));
     if rc < 0 && rc != EEXIST {
         return Status::Io;
     }

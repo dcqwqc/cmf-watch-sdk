@@ -7,6 +7,7 @@ pub mod ble;
 pub mod card;
 pub mod emoji;
 pub mod key;
+pub mod nand2;
 pub mod open;
 pub mod settings;
 pub mod swipe;
@@ -144,6 +145,12 @@ extern "C" fn wp2_boot_c() {
     ram.kick_magic = wp2_core::layout::KICK_MAGIC;
     ram.stub_version = wp2_core::layout::STUB_VERSION;
     ram.version_magic = wp2_core::layout::VERSION_MAGIC;
+}
+
+/// wp2_core::layout::apps_dir: the app slots' files are on /NAND2: while it is mounted (nand2.rs)
+#[unsafe(no_mangle)]
+pub fn wp2_apps_nand2() -> bool {
+    stub_ram().apps_root == 1
 }
 
 #[panic_handler]

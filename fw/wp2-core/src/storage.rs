@@ -172,6 +172,8 @@ pub fn volume_path(wp3: bool, device: u8, file_id: u8) -> Result<&'static core::
     match (device, file_id) {
         (2, 40) => Ok(c"/NAND:"),
         (2, 15) if wp3 => Ok(c"/NAND2:"),
+        // WP2 Cinder: res_e past its SDFS (stub nand2.rs); not mounted elsewhere, so the mount lookup fails there
+        (2, 14) if !wp3 => Ok(c"/NAND2:"),
         _ => Err(-95),
     }
 }
@@ -186,5 +188,6 @@ mod volume_tests {
         assert_eq!(volume_path(false, 2, 15), Err(-95));
         assert_eq!(volume_path(true, 0, 15), Err(-95));
         assert_eq!(volume_path(true, 2, 14), Err(-95));
+        assert_eq!(volume_path(false, 2, 14).unwrap().to_bytes(), b"/NAND2:");
     }
 }

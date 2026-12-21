@@ -4,6 +4,8 @@ use core::ffi::c_void;
 use wp2_core::wfguard::{self, Timers, WP2};
 
 pub extern "C" fn wp2_wf_boot(para: *mut u8) -> i32 {
+    // the face's first load, after the stock mounts: /NAND2: is there before any app or install needs it
+    crate::nand2::mount(false);
     unsafe { wfguard::boot(&WP2, para, TIMERS) }
 }
 
