@@ -31,6 +31,7 @@ docs/specs/   design documents
 docs/plans/   implementation plans
 docs/recon.md stock app.bin findings for the loader (from plan 1, task 1)
 docs/firmwares.md how firmwares are laid out, built and added
+docs/stub-hooks.md recipe for a new stub hook (patch site, header field, patcher, test)
 docs/storage-inspection.md read-only storage/app-catalog service (Storage::open probes for it)
 docs/accent-color.md the active watch face's accent color (Accent::open; wire format, palette, agent notes)
 docs/bitmap-assets.md bitmap assets and phone-to-watch image streaming (wire format, limits, receiver)
@@ -63,4 +64,15 @@ uv run --locked python -m unittest discover -s tests -v
 (cd sdk && cargo test --target aarch64-apple-darwin)
 (cd fw && cargo test -p wp2-core --target aarch64-apple-darwin)
 ```
+
+Emulator e2e (minutes each, the full suite takes hours: run the ones your change touches):
+
+```bash
+nix-shell -p llvm --run "scripts/build-fw fmc"   # loader + patched app.bin
+scripts/e2e tests.test_menu_delete_e2e           # sets the env (qemu runtime, own netsim instance, gdb)
+```
+
+Where a change goes: stock behaviour → stub hook (`docs/stub-hooks.md`); menu, app runtime → `fw/wp2-loader`; app API
+→ `sdk/cmf-wp2-app`; packaging, install, firmware patch → `src/wp2apps`. Disassemble the stock:
+`uv run python scripts/recon/thumb_dis.py ADDR [COUNT]`.
 

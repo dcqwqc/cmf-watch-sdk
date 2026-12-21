@@ -12,6 +12,10 @@ dependencies = [
   "bleak>=3.1.0",
 ]
 
+[dependency-groups]
+# recon: scripts/recon/thumb_dis.py
+dev = ["capstone"]
+
 [project.scripts]
 wp2apps = "wp2apps.cli:main"
 

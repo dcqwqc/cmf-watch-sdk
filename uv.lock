@@ -488,6 +488,11 @@ dependencies = [
     { name = "pycryptodome" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "capstone" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "bleak", specifier = ">=3.1.0" },
@@ -495,3 +500,6 @@ requires-dist = [
     { name = "cmf-watch-utils", git = "https://github.com/freethinkel/cmf-watch-utils?rev=0f768dc371dbb15a09ec34c4189e128c83f22e74" },
     { name = "pycryptodome", specifier = ">=3.20" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "capstone" }]

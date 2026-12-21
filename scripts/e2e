@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scripts/e2e TEST...: emulator e2e tests with the environment they need, e.g.
+#   scripts/e2e tests.test_double_press_e2e tests.test_menu_delete_e2e
+# Build first: scripts/build-fw (target/app-wp2.bin, target/loader.wp2app), scripts/build-app NAME VERSION.
+# Overrides: CMF_WATCH_UTILS, WP2_QEMU, WP2_NETSIM_INSTANCE.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cmf=$(cd "${CMF_WATCH_UTILS:-$root/../cmf-watch-utils}" && pwd)
+export CMF_WATCH_UTILS=$cmf WP2_E2E=1
+# src first: the .venv may resolve wp2apps from an older checkout
+export PYTHONPATH="$root/src:$root${PYTHONPATH:+:$PYTHONPATH}"
+# runtime-motor (the harness default) fails every install since 2026-11-23
+export WP2_QEMU=${WP2_QEMU:-$cmf/runtime/p10/qemu-system-arm}
+# two runs on one netsim instance break each other's installs: one per run unless given
+export WP2_NETSIM_INSTANCE=${WP2_NETSIM_INSTANCE:-$((RANDOM % 800 + 100))}
+cd "$root"
+args=$(printf ' %q' "$@")
+exec nix-shell -p llvm gdb --run "uv run --locked python -m unittest -v$args"
