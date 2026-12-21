@@ -19,3 +19,6 @@ panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+[profile.release.package.cinder-wp2-stub]
+opt-level = "z"

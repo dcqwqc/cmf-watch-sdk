@@ -73,6 +73,8 @@ repository's `Cargo.toml`, so `firmwares/*/wp2-stub` and `firmwares/*/wp3-stub` 
 
 ## Deleted stock apps (Cinder)
 
+See [Cinder storage](cinder-storage.md) for partition sizes, QEMU results and rollback limits.
+
 Cinder hides the stock rows outside `KEEP` and deletes those apps: `drop_views` gives every view of a deleted app the
 stub's `gone_view` proc (header version 7, `view::wp2_gone_view`), which pops the view again at once whatever opened
 it (a launch function, a popup, a shortcut); `keep_widgets` clears the registry slots of their widgets; and the
