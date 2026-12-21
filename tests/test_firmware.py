@@ -356,6 +356,17 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual(paths.app_from(image), app)
 
     @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
+    def test_nand2_names_volume_3(self):
+        app = firmware.patch(STOCK, fake_stub(), nand2=True)
+        for table in firmware.NAND2_TABLES:
+            names = struct.unpack_from("<I", app, table - firmware.APP_VBASE)[0] - firmware.APP_VBASE
+            self.assertEqual(app[names:names + 16], firmware.NAND2_NAMES)
+        self.assertEqual(firmware.patch(STOCK, fake_stub())[firmware.NAND2_TABLES[0] - firmware.APP_VBASE:][:4],
+                         struct.pack("<I", firmware.NAND2_STOCK))
+        with self.assertRaisesRegex(ValueError, "needs the stub"):
+            firmware.patch(STOCK, nand2=True)
+
+    @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
     def test_v10_face_and_refused_views(self):
         face, refuse, refused = 0x1025A121, 0x1025A0C1, 0x1025A140
         fields = (0x1025A0A1, 0x1025A0C1, 0x1025A0E1, 0x1025A100, 0, 0) + (SKIP,) * 5 + (0,) * 12 + (face, refuse, refused)

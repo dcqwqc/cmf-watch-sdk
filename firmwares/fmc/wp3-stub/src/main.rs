@@ -137,6 +137,12 @@ extern "C" fn survived(timer: *mut c_void) {
     unsafe { wfguard::survived(&WP3, timer) }
 }
 
+/// wp2_core::layout::apps_dir: no /NAND2: for apps on this model (the stock's /NAND2: is res_f)
+#[unsafe(no_mangle)]
+pub fn wp2_apps_nand2() -> bool {
+    false
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { core::arch::asm!("udf #0", options(noreturn)) }

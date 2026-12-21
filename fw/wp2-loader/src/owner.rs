@@ -6,7 +6,7 @@
 //   app's files deleted, the marker rewritten.
 // - `sweep` when the menu lists the apps: a marker in a slot with no app → its files and the marker deleted.
 use wp2_core::fs;
-use wp2_core::layout::{name_slot, owner_path, DIR};
+use wp2_core::layout::{apps_dir, name_slot, owner_path};
 use wp2_core::stock;
 
 /// The slot's app now is `name` (its package header's name field, NUL-padded).
@@ -59,13 +59,15 @@ fn delete_files(slots: u32) {
     let open: Open = unsafe { core::mem::transmute(stock::FS_OPENDIR as usize) };
     let read: Read = unsafe { core::mem::transmute(stock::FS_READDIR as usize) };
     let close: Close = unsafe { core::mem::transmute(stock::FS_CLOSEDIR as usize) };
-    let dir_len = DIR.len() - 1;
+    // every app slot's files share one directory (apps_dir)
+    let dir_path = apps_dir(0);
+    let dir_len = dir_path.len() - 1;
     // a pass at most per file and slot's worth: never loops for good on a file that won't go
     for _ in 0..64 {
         let mut names = [[0u8; NAME]; BATCH];
         let mut n = 0;
         let mut dir = [0u32; 4];
-        if open(dir.as_mut_ptr(), DIR.as_ptr()) < 0 {
+        if open(dir.as_mut_ptr(), dir_path.as_ptr()) < 0 {
             return;
         }
         let mut entry = [0u32; 66];
@@ -90,7 +92,7 @@ fn delete_files(slots: u32) {
             let len = name.iter().position(|&c| c == 0).unwrap_or(NAME);
             // "/NAND:/wp2apps/" + name + NUL
             let mut path = [0u8; 48];
-            path[..dir_len].copy_from_slice(&DIR[..dir_len]);
+            path[..dir_len].copy_from_slice(&dir_path[..dir_len]);
             path[dir_len] = b'/';
             path[dir_len + 1..dir_len + 1 + len].copy_from_slice(&name[..len]);
             fs::unlink(&path);

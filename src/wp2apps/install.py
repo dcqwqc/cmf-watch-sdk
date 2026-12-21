@@ -18,6 +18,9 @@ LOADER_SLOT = 0xFF
 STUB_SLOT = 0xFE  # INFO for it: the stub's version (docs/abi-1.4.md, "Stub version")
 SHELL_SLOT = 0xFC  # figOS, S.pkg: INFO of it says whether the watch runs figOS
 WASM_SLOT = 0xFB  # a figOS app on its way in (package.KIND_WASM, docs/figos-apps.md)
+VOLUME_SLOT = 0xFA  # /NAND2: in res_e: INFO answers its state, DELETE formats it and moves the apps (stub nand2.rs)
+# mounted: the app slots' files are on /NAND2:; pending: mounted, the apps still (partly) on /NAND:
+VOLUME_STATES = ("none", "blank", "mounted", "blocked", "pending")
 INFO, BEGIN, DATA, END, DELETE = 0x90A0, 0x90A1, 0x90A2, 0x90A3, 0x90A4
 # the stub's model byte (StubVersion reply byte 6; a Watch Pro 2 stub sends none) and its DATA opcode: the Watch 3
 # Pro's stock firmware handles 0x90A2 itself (Do Not Disturb sync), so its stub takes DATA on 0x90A9
@@ -181,6 +184,20 @@ async def upload(s, slot: int, data: bytes, data_opcode: int = DATA) -> None:
         if struct.unpack("<I", reply)[0] != offset + len(part):
             raise ValueError(f"watch expects offset {struct.unpack('<I', reply)[0]}, sent {offset + len(part)}")
     await _call(s, END, b"\0")
+
+
+async def volume(s, format_: bool = False) -> str:
+    """/NAND2:'s state; `format_`: make the FAT if there is none (a FAT that is there stays) and move the apps from
+    /NAND: (refused while an app runs: "pending"). A stub without the volume refuses the slot: "none"."""
+    try:
+        raw = await _call(s, DELETE if format_ else INFO, bytes([VOLUME_SLOT]))
+    except ValueError as error:
+        if "BAD_REQUEST" in str(error):
+            return "none"
+        raise
+    if len(raw) != 1 or raw[0] >= len(VOLUME_STATES):
+        raise ValueError(f"unexpected volume reply {raw.hex()}")
+    return VOLUME_STATES[raw[0]]
 
 
 async def remove(s, slot: int) -> None:

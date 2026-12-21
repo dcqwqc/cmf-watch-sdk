@@ -271,6 +271,8 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
         }
         // no widget cards on this model yet
         Ok(Request::Push { .. }) => status(out, Status::NoApp),
+        // no /NAND2: on this model
+        Ok(Request::Volume | Request::Format) => status(out, Status::BadRequest),
     }
 }
 

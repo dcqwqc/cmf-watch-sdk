@@ -1,5 +1,5 @@
 use crate::chan::MSG_MAX;
-use crate::layout::{EMOJI_SLOT, LOADER_SLOT, SHELL_SLOT, STUB_SLOT, WASM_SLOT};
+use crate::layout::{EMOJI_SLOT, LOADER_SLOT, SHELL_SLOT, STUB_SLOT, VOLUME_SLOT, WASM_SLOT};
 
 pub const MAX_DATA: usize = 128;
 pub const INFO: u16 = 0x90A0;
@@ -48,6 +48,8 @@ pub enum Request<'a> {
     Msg { slot: u8, data: &'a [u8] },
     Ping,
     Push { slot: u8, kind: u8, data: &'a [u8] },
+    Volume,
+    Format,
 }
 
 fn slot(raw: u8, slots: u8) -> Result<u8, Status> {
@@ -74,6 +76,8 @@ fn figos_slot(raw: u8, shell: bool) -> bool {
 pub fn parse(c2: u16, payload: &[u8], slots: u8) -> Result<Request<'_>, Status> {
     match (c2, payload.len()) {
         (INFO, 1) if payload[0] == STUB_SLOT => Ok(Request::StubVersion),
+        (INFO, 1) if payload[0] == VOLUME_SLOT => Ok(Request::Volume),
+        (DELETE, 1) if payload[0] == VOLUME_SLOT => Ok(Request::Format),
         (INFO, 1) if figos_slot(payload[0], true) => Ok(Request::Info(payload[0])),
         (BEGIN, 9) if figos_slot(payload[0], false) => Ok(Request::Begin { slot: payload[0], size: word(payload, 1), crc: word(payload, 5) }),
         (DELETE, 1) if figos_slot(payload[0], false) => Ok(Request::Delete(payload[0])),
@@ -196,6 +200,9 @@ mod tests {
         assert_eq!(parse(0x90A0, &[7]), Ok(Request::Info(7)));
         assert_eq!(parse(0x90A0, &[0xFE]), Ok(Request::StubVersion));
         assert_eq!(parse(0x90A0, &[0xFD]), Err(Status::BadRequest));
+        assert_eq!(parse(INFO, &[VOLUME_SLOT]), Ok(Request::Volume));
+        assert_eq!(parse(DELETE, &[VOLUME_SLOT]), Ok(Request::Format));
+        assert_eq!(parse(BEGIN, &[VOLUME_SLOT, 0, 0, 0, 0, 0, 0, 0, 0]), Err(Status::BadRequest));
     }
 
     #[test]

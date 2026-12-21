@@ -117,7 +117,7 @@ The WP3 backend uses the model's 268-byte `fs_dirent` buffer; WP2 retains 264 by
 
 ## Mounted volume usage
 
-`Storage::volume(partition_index)` queries an existing FAT volume through the stock filesystem. The index is the same as `Storage::partition`, not a drive number. The loader maps only verified NAND file IDs to their stock mount paths. The app volume (file ID 40) maps to `/NAND:` on both models. WP3 recording storage (file ID 15) maps to `/NAND2:`. Other partitions return `UNSUPPORTED`; invalid table indices return an error.
+`Storage::volume(partition_index)` queries an existing FAT volume through the stock filesystem. The index is the same as `Storage::partition`, not a drive number. The loader maps only verified NAND file IDs to their stock mount paths. The app volume (file ID 40) maps to `/NAND:` on both models. WP3 recording storage (file ID 15) maps to `/NAND2:`. On the Watch Pro 2, res_e (file ID 14) maps to `/NAND2:` too: a Cinder firmware mounts a FAT volume there (stub `nand2.rs`, docs/recon.md "res_e as a second FAT volume"); elsewhere the lookup finds no mount and returns its error. Other partitions return `UNSUPPORTED`; invalid table indices return an error.
 
 This adds operation 9 without changing the Api table or storage service version. Existing applications and operations 0–8 keep their wire format. On older loaders the SDK maps an unsupported operation to `UNSUPPORTED`. Probe the method and keep reservation-only information as a fallback. No stub or firmware update is required. The updated loader is required for this optional method.
 

@@ -285,7 +285,7 @@ pub fn file_close() {
     }
 }
 
-/// UI thread (lv::tick, a FILE record from lv_submit, wp2-core lvcmd::file): `/NAND:/wp2apps/<slot>_<name>`. A read lands in the batch
+/// UI thread (lv::tick, a FILE record from lv_submit, wp2-core lvcmd::file): `<apps_dir>/<slot>_<name>`. A read lands in the batch
 /// buffer (`batch`). NAND is written synchronously, like `save`.
 pub fn file(cmd: wp2_core::lvcmd::FileCmd, batch: (*mut u8, usize)) -> i32 {
     #[cfg(feature = "wp3")] return crate::plat::E_NOTSUP; // not ported to the Watch 3 Pro
@@ -297,7 +297,8 @@ pub fn file(cmd: wp2_core::lvcmd::FileCmd, batch: (*mut u8, usize)) -> i32 {
     };
     // "/NAND:/wp2apps/" + the slot's name (layout::slot_name) + "_" + name + NUL
     let mut path = [0u8; 48];
-    let dir = &wp2_core::layout::DIR[..wp2_core::layout::DIR.len() - 1];
+    let dir = wp2_core::layout::apps_dir(slot);
+    let dir = &dir[..dir.len() - 1];
     path[..dir.len()].copy_from_slice(dir);
     let mut n = dir.len();
     path[n] = b'/';

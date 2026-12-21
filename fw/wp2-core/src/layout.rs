@@ -60,7 +60,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 27 = an app as the watch face: the clock view's presenter is the stub's (view.rs wp2_face_presenter), which runs
 //      the loader with the app in /NAND:/wp2apps/face (FACE_PATH) or the stock face; its always-on display
 //      (view.rs wp2_aod); stub header version 13
-pub const STUB_VERSION: u32 = 27;
+// 28 = Cinder's /NAND2: (res_e past its SDFS, fw/wp2-stub/src/nand2.rs): INFO/DELETE of VOLUME_SLOT; once mounted the
+//      app slots' files live in /NAND2:/wp2apps (StubRam::apps_root, apps_dir)
+pub const STUB_VERSION: u32 = 28;
+pub const STUB_NAND2: u32 = 28;
 // this build's stub takes the model's slot count
 const _: () = assert!(STUB_VERSION >= STUB_MODEL_SLOTS);
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
@@ -72,6 +75,8 @@ pub const SHELL_SLOT: u8 = 0xFC;
 pub const SHELL_SIZE: u32 = 0x40_0000;
 // a figOS app on its way in (KIND_WASM, a figOS firmware only), /NAND:/wp2apps/W.pkg: figOS installs it and deletes it
 pub const WASM_SLOT: u8 = 0xFB;
+// /NAND2:, a FAT volume in res_e (stub nand2.rs): INFO of this slot answers its state, DELETE formats it
+pub const VOLUME_SLOT: u8 = 0xFA;
 pub const STUB_RAM: u32 = 0x3871_EEC0;
 pub const STUB_RAM_SIZE: u32 = 0x1000;
 // stub 11: 128 KiB. A budget, not a reserve: the stub allocates exactly the image from ResFbHeap, and only while the
@@ -84,6 +89,28 @@ pub const E_NOMEM: i32 = -12;
 
 // /NAND:A..K are read-only mounts; /NAND: is the writable FAT (docs/recon.md)
 pub const DIR: &[u8] = b"/NAND:/wp2apps\0";
+// the app slots' files on Cinder once /NAND2: is mounted; the loader, shell, emoji pack and settings stay in DIR
+pub const DIR2: &[u8] = b"/NAND2:/wp2apps\0";
+
+// Each binary says whether this boot keeps the app slots on /NAND2: (the stub's StubRam::apps_root, read with its
+// own model's StubRam; a Watch 3 Pro binary says no)
+#[cfg(target_os = "none")]
+unsafe extern "Rust" {
+    safe fn wp2_apps_nand2() -> bool;
+}
+
+/// The directory of a slot's files: DIR2 for an app slot while /NAND2: holds them, else DIR.
+pub fn apps_dir(slot: u8) -> &'static [u8] {
+    #[cfg(target_os = "none")]
+    let nand2 = wp2_apps_nand2();
+    #[cfg(not(target_os = "none"))]
+    let nand2 = false;
+    dir_for(slot, nand2)
+}
+
+pub fn dir_for(slot: u8, nand2: bool) -> &'static [u8] {
+    if nand2 && slot < SLOTS_MAX { DIR2 } else { DIR }
+}
 
 pub fn slot_path(slot: u8, tmp: bool) -> [u8; 24] {
     file_path(slot, if tmp { b"tmp" } else { b"pkg" })
@@ -144,10 +171,14 @@ pub const FACE_PATH: &[u8] = b"/NAND:/wp2apps/face\0";
 // not inlined: the stub has a fixed 0x3000 bytes and calls it from many places
 #[inline(never)]
 fn file_path(slot: u8, ext: &[u8; 3]) -> [u8; 24] {
+    file_path_in(apps_dir(slot), slot, ext)
+}
+
+pub fn file_path_in(dir: &[u8], slot: u8, ext: &[u8; 3]) -> [u8; 24] {
     let mut path = [0u8; 24];
     // hex: 0..7 keep the names of stubs before 8
     let name = slot_name(slot);
-    let dir = &DIR[..DIR.len() - 1];
+    let dir = &dir[..dir.len() - 1];
     path[..dir.len()].copy_from_slice(dir);
     path[dir.len()] = b'/';
     path[dir.len() + 1] = name;
@@ -257,6 +288,9 @@ pub struct StubRam {
     // stub 27: the app that is the watch face while the clock view (16) lives, from FACE_PATH at its PRELOAD; NO_FACE
     // = the stock face. The loader takes the slot from here when it runs in view 16 (cards.rs face_slot)
     pub face_app: u8,
+    // stub 28: 1 while /NAND2: is mounted and holds every app slot's files (DIR2, fw/wp2-stub/src/nand2.rs); the
+    // loader reads it only from a stub at least STUB_NAND2 (an older one never cleared these bytes)
+    pub apps_root: u8,
 }
 
 pub const NO_FACE: u8 = 0xFF;
@@ -372,6 +406,12 @@ mod tests {
         assert_eq!(&slot_path(3, true)[..21], b"/NAND:/wp2apps/3.tmp\0");
         assert!(slot_path(3, true)[21..].iter().all(|&b| b == 0));
         assert_eq!(&DIR[..], b"/NAND:/wp2apps\0");
+        assert_eq!(&file_path_in(dir_for(3, true), 3, b"pkg")[..22], b"/NAND2:/wp2apps/3.pkg\0");
+        assert_eq!(&file_path_in(dir_for(23, true), 23, b"dat")[..22], b"/NAND2:/wp2apps/P.dat\0");
+        assert_eq!(dir_for(LOADER_SLOT, true), DIR, "the loader stays on /NAND:");
+        assert_eq!(dir_for(SHELL_SLOT, true), DIR);
+        assert_eq!(dir_for(EMOJI_SLOT, true), DIR);
+        assert_eq!(dir_for(3, false), DIR);
         assert_eq!(&data_path(2, false)[..21], b"/NAND:/wp2apps/2.dat\0");
         assert_eq!(&data_path(2, true)[..21], b"/NAND:/wp2apps/2.new\0");
         assert_eq!(&widget_path(7)[..21], b"/NAND:/wp2apps/7.wgt\0");

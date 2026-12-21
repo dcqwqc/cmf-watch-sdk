@@ -62,15 +62,17 @@ fn refresh() -> Result<[u32; 8], i32> {
     }
     let (total, free) = storage::capacity(&raw)?;
     let (mut packages, mut data, mut widgets, mut slots) = (0u32, 0u32, 0u32, 0u32);
+    // the app slots' files may be on /NAND2: (layout::apps_dir); the counts are of files, the capacity /NAND:'s
+    let apps = if layout::apps_dir(0) == layout::DIR2 { mount_at(c"/NAND2:")? } else { mp };
     for slot in 0..crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL) {
-        let n = size(mp, &layout::slot_path(slot, false))?;
+        let n = size(apps, &layout::slot_path(slot, false))?;
         slots += (n > 0) as u32;
         packages = packages.checked_add(n).ok_or(-75)?;
         data = data
-            .checked_add(size(mp, &layout::data_path(slot, false))?)
+            .checked_add(size(apps, &layout::data_path(slot, false))?)
             .ok_or(-75)?;
         widgets = widgets
-            .checked_add(size(mp, &layout::widget_path(slot))?)
+            .checked_add(size(apps, &layout::widget_path(slot))?)
             .ok_or(-75)?;
     }
     let loader = size(mp, &layout::slot_path(layout::LOADER_SLOT, false))?;
