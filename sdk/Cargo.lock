@@ -68,6 +68,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "face-clock"
+version = "0.1.0"
+dependencies = [
+ "cmf-wp2-app",
+]
+
+[[package]]
 name = "gps-probe"
 version = "0.1.0"
 dependencies = [

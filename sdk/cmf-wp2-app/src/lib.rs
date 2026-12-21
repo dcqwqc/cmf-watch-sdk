@@ -46,6 +46,11 @@ pub const TOUCH_MOVE: u8 = 12;
 /// `delta` = the newest acceleration X, Y, Z in mg (1000 = 1 g). Every sample since the last event, and the
 /// gyroscope, come from [`Api::motion`].
 pub const MOTION: u8 = 13;
+/// The always-on display, for an app that is the watch face (`app_features!(FACE)`, stub 27, the AOD setting on):
+/// `delta` = 1 the screen went to sleep and the panel stays lit for the app's own dim face (draw it now, then rarely:
+/// once a minute), 0 the watch woke up (the full screen again). No other app gets it; without AOD the face app only
+/// stops being shown while the screen is dark.
+pub const AOD: u8 = 14;
 /// `BUTTON`'s `x`: 0 the crown press, 1 the back swipe (loader 3 on; before, both 0).
 pub const FROM_SWIPE: i16 = 1;
 
@@ -951,6 +956,9 @@ pub const WIDGET: u8 = 1;
 /// `app_features!` flag: the app can run as its own page next to the watch face (`Api::on_page`); the Apps menu
 /// offers "Add page".
 pub const PAGE: u8 = 2;
+/// `app_features!` flag: the app can run as the watch face itself, as a page in its place (`Api::on_page`
+/// is `true` there); the Apps menu offers "Set as face".
+pub const FACE: u8 = 4;
 
 /// `app_features!` model: the app runs on the CMF Watch Pro 2.
 pub const MODEL_WP2: u8 = 1;

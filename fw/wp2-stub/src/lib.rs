@@ -19,6 +19,9 @@ pub mod wfsrc;
 use core::ffi::c_void;
 use wp2_core::layout::{stub_ram, StubRam};
 
+/// this model's app slots (16; the Watch 3 Pro has 24 from stub 26, `Model::app_slots`)
+pub const SLOTS: u8 = wp2_core::model::WP2.app_slots as u8;
+
 #[repr(C)]
 pub struct StubHeader {
     pub magic: [u8; 4],
@@ -74,6 +77,9 @@ pub struct StubHeader {
     pub key: Option<extern "C" fn(u32, u32) -> u32>,
     /// version 12: setlist_view's layout (descriptor 0x101F1EB8 + 0xC): the "Double press" row (settings.rs)
     pub settings_layout: Option<extern "C" fn(*mut u8) -> i32>,
+    /// version 13: the clock view's (16) presenter in place of the stock one (view.rs wp2_face_presenter: an app as the
+    /// face, or the stock face); None keeps the stock face
+    pub face_presenter: Option<extern "C" fn(u32, *mut c_void, u32, *mut c_void) -> i32>,
 }
 
 unsafe impl Sync for StubHeader {}
@@ -81,7 +87,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 12,
+    version: 13,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -108,9 +114,10 @@ pub const HEADER: StubHeader = StubHeader {
     face_proc: None,
     refuse_proc: view::wp2_refuse,
     refused: &[0; 8],
-    aod: None,
+    aod: Some(view::wp2_aod),
     key: Some(key::wp2_key),
     settings_layout: Some(settings::wp2_settings_layout),
+    face_presenter: Some(view::wp2_face_presenter),
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.
@@ -131,6 +138,7 @@ extern "C" fn wp2_boot_c() {
     unsafe { core::ptr::write_bytes(ram as *mut StubRam, 0, 1) };
     ram.magic = 0x5750_3253;
     ram.running_slot = 0xFF;
+    ram.face_app = wp2_core::layout::NO_FACE;
     ram.api = 1;
     ram.kick = ble::wp2_kick as usize as u32;
     ram.kick_magic = wp2_core::layout::KICK_MAGIC;

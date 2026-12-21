@@ -50,7 +50,12 @@ pub mod view {
     pub const WAKE: u32 = 0x83;
     // the loader's wake lock: its view id
     pub const WAKE_ID: u32 = 0xF0;
-    pub use wp2_core::cards::page_slot;
+    /// the app slot this view runs as a page: a page view's, or the face app's in the clock view (stub 27)
+    pub fn page_slot(view_id: u32) -> Option<u8> {
+        let ram = crate::plat::stub_ram();
+        let face = if ram.version() >= 27 { ram.face_app } else { wp2_core::layout::NO_FACE };
+        wp2_core::cards::page_or_face(view_id, face)
+    }
 }
 
 #[cfg(not(feature = "wp3"))]

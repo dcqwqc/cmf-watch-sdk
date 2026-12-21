@@ -65,6 +65,11 @@ PATHS = {"wp2": {"patched": ["fw/wp2-stub", "fw/wp2-core", "firmwares/fmc/wp2-st
                  "loader": ["fw/wp2-loader", "fw/wp2-core"]},
          "cinder": {"patched": ["fw/wp2-stub", "fw/wp2-core", "firmwares/cinder/wp2-stub", "firmwares/cinder/firmware.toml"]},
          "figos": {"patched": ["."]}}  # every commit of the figOS checkout (FMC_SOURCE)
+# release notes leave out commits that name another firmware in their subject (they changed shared code: fw/wp2-stub,
+# fw/wp2-core) and commits users cannot see (refactor, test, ci, chore, docs)
+INTERNAL = r"^(refactor|test|tests|ci|chore|docs|build|style)\b"
+OTHERS = {"wp2": r"figos|\bwp3\b|watch 3 pro|cinder", "cinder": r"figos|\bwp3\b|watch 3 pro",
+          "wp3": r"figos|cinder|watch pro 2", "figos": r"$^"}
 FIRMWARE_KINDS = ("patched", "custom")  # a firmware image's record kinds; Cinder's and figOS's are custom
 
 
@@ -141,6 +146,11 @@ def note(subject):
     return f"- {s[:1].upper()}{s[1:]}." if s else ""
 
 
+def ours(subject, model="wp2"):
+    """True if a commit subject belongs in `model`'s release notes."""
+    return not re.search(INTERNAL, subject, re.I) and not re.search(OTHERS[model], subject, re.I)
+
+
 def notes_since(kind, tag, model="wp2"):
     # ponytail: commit subjects as written; FMC_NOTES overrides when they read too technical
     src = Path(os.environ.get("FMC_SOURCE") or ROOT) if model == "figos" else ROOT
@@ -149,7 +159,7 @@ def notes_since(kind, tag, model="wp2"):
     log = subprocess.run(["git", "log", "--no-merges", "--format=%s", f"{tag}..HEAD", "--", *PATHS[model][kind]],
                          cwd=src, capture_output=True, text=True)
     need(log.returncode == 0, f"git log {tag}..HEAD: {log.stderr.strip()} (the checkout needs the tags)")
-    return "\n".join(n for n in map(note, log.stdout.splitlines()) if n)
+    return "\n".join(n for n in map(note, filter(lambda s: ours(s, model), log.stdout.splitlines())) if n)
 
 
 def changelog(live, version, stub, notes):

@@ -42,5 +42,5 @@ fn picked() -> Option<u8> {
     let mut b = [0xFFu8];
     let n = fs::read(&mut f, &mut b);
     fs::close(&mut f);
-    (n == 1 && b[0] < wp2_core::layout::SLOTS).then_some(b[0])
+    (n == 1 && b[0] < crate::SLOTS).then_some(b[0])
 }

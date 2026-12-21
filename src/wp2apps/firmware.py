@@ -17,7 +17,7 @@ STUB_RAM_SIZE = 0x1000
 APP_VBASE = 0x10000000
 NOR_APP_OFFSET = 0x24000
 NOR_APP_SIZE = 0x34B000
-STUB_MAX = 0x9000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
+STUB_MAX = 0xB000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
 STUB_HEADER = struct.Struct("<4sIIIIIII")
 # header version 2 adds the watch face guard's hooks (fw/wp2-stub/src/wfguard.rs)
 STUB_HEADER_V2 = struct.Struct("<4sIIIIIII5I")
@@ -53,7 +53,10 @@ AOD_CALL, STOCK_AOD_ENTER = 0x1005E13C, 0x100677C0
 STUB_HEADER_V12 = struct.Struct("<4sIIIIIII5I5IIIIIIIIIIIIII")
 KEY_LITERAL, STOCK_KEY = 0x1005E170, 0x1005DB09
 SETTINGS_LAYOUT, STOCK_SETTINGS_LAYOUT = 0x101F1EC4, 0x100B5329
+# header version 13 adds the clock view's presenter (an app as the watch face, fw/wp2-stub/src/view.rs)
+STUB_HEADER_V13 = struct.Struct("<4sIIIIIII5I5IIIIIIIIIIIIIII")
 FACE_VIEW = 0x10
+CLOCK_PRESENTER = 0x1006E3F5  # the stock clock view's presenter (wp2-stub view.rs CLOCK_PRESENTER)
 # the thread switch-out hook printks "Thread %p run time %d ms" for a thread of priority <= 14 that ran > 10 ms; it
 # runs in PendSV, where printk's mutex asserts and the kernel panics. An app thread busy for > 10 ms (figOS drawing)
 # reboots the watch. `bls` that skips the printk for short runs (docs/recon.md, "figOS firmware, stage 3")
@@ -449,17 +452,18 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
     version = struct.unpack_from("<I", stub, 4)[0]
     header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5,
               6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8, 9: STUB_HEADER_V9,
-              10: STUB_HEADER_V10, 11: STUB_HEADER_V11, 12: STUB_HEADER_V12}.get(version, STUB_HEADER)
+              10: STUB_HEADER_V10, 11: STUB_HEADER_V11, 12: STUB_HEADER_V12,
+              13: STUB_HEADER_V13}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
     types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push, face, \
-        refuse, refused, aod, key, settings = (*rest[5:], *(0,) * 18)[:18]
+        refuse, refused, aod, key, settings, face_presenter = (*rest[5:], *(0,) * 19)[:19]
     base = APP_VBASE + STUB_OFFSET
     hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push, face,
-             refuse, aod, key, settings)
+             refuse, aod, key, settings, face_presenter)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in range(1, 13) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in range(1, 14) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if gesture:
@@ -500,6 +504,11 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         rec = VIEW_RECORD.unpack_from(out, at)
         if face and rec[4] == FACE_VIEW:
             VIEW_RECORD.pack_into(out, at, view_name, face, 0, 0, *rec[4:])
+        elif face_presenter and rec[4] == FACE_VIEW:
+            # the stock clock record keeps its name and proc 0; its presenter is the stub's, which calls the stock one
+            if rec[2] != CLOCK_PRESENTER:
+                raise ValueError(f"clock view presenter {rec[2]:#x}, expected {CLOCK_PRESENTER:#x}")
+            VIEW_RECORD.pack_into(out, at, rec[0], rec[1], face_presenter, *rec[3:])
         elif rec[4] in refused_ids:
             VIEW_RECORD.pack_into(out, at, rec[0], refuse, 0, 0, *rec[4:])
     for view_id in (VIEW_ID, *PAGE_VIEWS):

@@ -136,7 +136,7 @@ pub enum Rec<'a> {
     /// Pixels in the app block as an `lv_img_dsc_t` source (`IMAGE_SRC`, opcode 0x19): `ptr` points at `w * hh`
     /// RGB565 pixels (`cf` 4) that must lie inside the running app's image (checked in `lv::submit`).
     Image { h: u16, ptr: u32, w: u16, hh: u16, cf: u8 },
-    /// ACCENT (opcode 0x1D, see `accent::request`): the watch-face configuration, the loader fills the record's
+    /// ACCENT (opcode 0x1E, see `accent::request`): the watch-face configuration and the user's accent, the loader fills the record's
     /// response space. Handle and payload are fixed by the service.
     Accent,
 }
@@ -300,7 +300,7 @@ fn decode<'a>(buf: &mut &'a [u8]) -> Result<Rec<'a>, Error> {
             // the ACCENT service record: op and index, response space (accent::request checks the whole shape)
             need(crate::accent::RESPONSE + 4)?;
             let [op, i0, i1, 0, ..] = *p else { return Err(Error::Malformed) };
-            if op != crate::accent::OP_FACE || u16le(&[i0, i1]) != 0 {
+            if !crate::accent::valid(op, u16le(&[i0, i1])) {
                 return Err(Error::BadValue);
             }
             Rec::Accent
@@ -475,7 +475,7 @@ fn check(t: &Table, fonts: &mut u8, r: &Rec) -> Result<(), Error> {
         }
         Rec::AppIcon { h, slot, side } => {
             want(t, h, &[Class::Obj])?;
-            bad(slot >= crate::layout::SLOTS || !matches!(side, 64 | 96))?;
+            bad(slot >= crate::layout::SLOTS_MAX || !matches!(side, 64 | 96))?;
         }
         Rec::Image { h, w, hh, cf, .. } => {
             want(t, h, &[Class::Image])?;
@@ -959,7 +959,8 @@ mod tests {
     fn installed_icon_validation() {
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[15, 96])]), Ok(()));
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[0, 64])]), Ok(()));
-        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[16, 96])]), Err(Error::BadValue));
+        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[23, 96])]), Ok(()), "a Watch 3 Pro slot (SLOTS_MAX)");
+        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[24, 96])]), Err(Error::BadValue));
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[0, 65])]), Err(Error::BadValue));
         assert_eq!(check(&[create(1, 1, 0), r(0x1A, 1, &[0, 96])]), Err(Error::BadClass));
         assert_eq!(check(&[r(0x1A, 1, &[0, 96])]), Err(Error::BadHandle));

@@ -67,6 +67,20 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(fmc.note("Widget templates: columns cards (#23)"), "- Widget templates: columns cards.")
         self.assertEqual(fmc.note("fix: done."), "- Done.")
 
+    def test_notes_leave_out_other_firmwares_and_internal_commits(self):
+        subjects = ["Double press of the crown starts an app picked in the stock Settings (stub 25)",
+                    "figOS stub: INFO of the shell's slot, INFO/BEGIN/DELETE of WASM_SLOT",
+                    "feat(figos): figOS as an alternative Watch Pro 2 firmware, one image (#79)",
+                    "feat(stub): a row per app in the Watch 3 Pro's stock app list (stub 21)",
+                    "feat(wp3): goal buzz on a type 5 face widget's goal clips",
+                    "refactor(core): app order and titles in wp2-core",
+                    "feat(stub): Cinder's interactive back swipe (stub 17)"]
+        kept = lambda model: [s for s in subjects if fmc.ours(s, model)]
+        self.assertEqual(kept("cinder"), [subjects[0], subjects[6]])
+        self.assertEqual(kept("wp2"), [subjects[0]])
+        self.assertEqual(kept("wp3"), [subjects[0], subjects[3], subjects[4]])
+        self.assertEqual(len(kept("figos")), 6)  # its own repository: only internal commits go
+
     def test_changelog_prepends_and_replaces_same_version(self):
         live = {"kind": "patched", "changelog": [{"version": "v2", "stub": 9, "notes": "old"},
                                                  {"version": "v1", "stub": 8, "notes": "x"}]}

@@ -6,14 +6,14 @@ use wp2_core::chan::{listening, session_word, MSG_MAX};
 use wp2_core::layout::{
     blob_path, data_path, slot_path, widget_path, stub_ram, StubRam, APP_PAUSED, APP_SIZE, APP_V11, DIR, EMOJI_SLOT,
     LOADER_ABI_MINOR, LOADER_SIZE,
-    LOADER_SLOT, SHELL_SIZE, SHELL_SLOT, STUB_VERSION, WASM_SLOT,
+    LOADER_SLOT, SHELL_SIZE, SHELL_SLOT, STUB_VERSION, WASM_SLOT, FACE_PATH,
 };
 use wp2_core::pkg::{check_slot, crc32, file_size, parse_header, HEADER_SIZE, KIND_APP};
 use wp2_core::widget::{trailer_head, trailer_len, TRAILER_HEAD};
 use wp2_core::proto::{parse, push_wait, Request, Status, ANY_SLOT, DELETE, EVENT, INFO, MAX_DATA, PUSH, PUSH_WIDGET};
 use wp2_core::aes;
 use wp2_core::emoji;
-use wp2_core::cards::{page_slot, APP_WIDGET, PAGE_VIEW};
+use wp2_core::cards::{page_or_face, APP_WIDGET, PAGE_VIEW};
 use wp2_core::stock::{
     APP_SECRET, AUTHKEY, CARDS_SAVE, CARDS_STORE, KV_GET, OS_SLEEP, SESSION_KEY, STREAM_SPACE, SYS_CLOCK_TICK_GET,
     WEWEAR_CTX,
@@ -171,7 +171,7 @@ fn busy(ram: &StubRam, slot: u8) -> bool {
 // from RES heap copies, not from the files, so an install may replace them; `end` marks the page for a reload on
 // its next FOCUS (view.rs). The menu (0xF0) or a page in view stays BUSY: that is an app in the foreground.
 fn behind_face(ram: &StubRam) -> bool {
-    ram.loader_active != 0 && page_slot(u32::from(ram.loader_view)).is_some() && ram.loader_focus == 0
+    ram.loader_active != 0 && page_or_face(u32::from(ram.loader_view), ram.face_app).is_some() && ram.loader_focus == 0
 }
 
 fn status(out: &mut [u8], s: Status) -> usize {
@@ -183,7 +183,7 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
     if c2 == INFO || c2 == DELETE {
         abort(ram); // a host only sends these between transfers, so an open one was abandoned
     }
-    match parse(c2, payload) {
+    match parse(c2, payload, crate::SLOTS) {
         Err(s) => status(out, s),
         Ok(Request::Info(slot)) => info(slot, out),
         // status, the stub's release (u32 LE), the highest package abi_minor it accepts
@@ -297,6 +297,10 @@ unsafe fn shift(p: *mut u8, len: usize, by: usize) {
 }
 
 fn drop_data(slot: u8) {
+    // stub 27: a deleted face app leaves the face to the stock
+    if crate::view::face_slot(false) == slot {
+        fs::unlink(FACE_PATH);
+    }
     fs::unlink(&data_path(slot, false));
     fs::unlink(&data_path(slot, true));
     fs::unlink(&widget_path(slot));
