@@ -264,11 +264,34 @@ pub fn tick() {
         crate::svc::file(cmd, (buf.as_ptr() as *mut u8, buf.len()))
     } else if wp2_core::accent::request(buf).is_some() {
         crate::accent::execute(unsafe { core::slice::from_raw_parts_mut(buf.as_ptr() as *mut u8, buf.len()) })
+    } else if lvcmd::steps(buf) {
+        // the record lies in the app block (checked in submit): its payload is the app's to overwrite
+        steps(unsafe { (p as *mut u8).add(4) })
     } else {
         run(buf)
     };
     RESULT.store(result, Ordering::Relaxed);
     STATE.store(DONE, Ordering::Release);
+}
+
+/// UI thread, as the stock steps tile: the getter does float arithmetic and logs nothing.
+fn steps(out: *mut u8) -> i32 {
+    #[cfg(feature = "wp3")]
+    {
+        let _ = out;
+        -95 // its totals block is not known yet
+    }
+    #[cfg(not(feature = "wp3"))]
+    {
+        use crate::plat::stock::{PROP_GOALS, PROP_TOTALS, TOTALS_LEN, UX2SYS_GET};
+        static mut TOTALS: [u32; TOTALS_LEN / 4] = [0; TOTALS_LEN / 4]; // not on the stock UI task's stack
+        let buf = &raw mut TOTALS as *mut u32;
+        for (i, prop) in [PROP_TOTALS, PROP_GOALS].into_iter().enumerate() {
+            stock!(UX2SYS_GET, fn(u32, *mut u32) -> i32)(prop, buf);
+            unsafe { core::ptr::copy_nonoverlapping(buf as *const u8, out.add(4 * i), 4) };
+        }
+        0
+    }
 }
 
 fn run(buf: &[u8]) -> i32 {

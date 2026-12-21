@@ -99,10 +99,6 @@ const PROP_HEART: u32 = 0x0D;
 const PROP_SPO2: u32 = 0x17;
 const PROP_STRESS: u32 = 0x80;
 const PROP_SLEEP: u32 = 0x16;
-// the daily totals (0x1F4 B, kcal +0x1A4) and goals (kcal +8), as the stock activity view 0x10081AA4 reads them
-const PROP_TOTALS: u32 = 0x15;
-const PROP_GOALS: u32 = 0x33;
-const TOTALS_LEN: usize = 0x1F4;
 const EV_PRESSED: u32 = 1;
 const EV_PRESS_LOST: u32 = 3;
 const EV_CLICKED: u32 = 7;
@@ -233,10 +229,10 @@ fn image(w: &mut Widget, s: &mut State, img: u8) -> Option<*const u32> {
 fn fill_calories(scene: &mut Scene) {
     scene.len = 0;
     // both getters take the stock's 500-byte buffer
-    let mut data = [0u32; TOTALS_LEN / 4];
-    prop(PROP_GOALS, data.as_mut_ptr().cast());
+    let mut data = [0u32; stock::TOTALS_LEN / 4];
+    prop(stock::PROP_GOALS, data.as_mut_ptr().cast());
     let goal = data[2];
-    prop(PROP_TOTALS, data.as_mut_ptr().cast());
+    prop(stock::PROP_TOTALS, data.as_mut_ptr().cast());
     panel::calories(scene, goal, data[0x1A4 / 4]);
 }
 

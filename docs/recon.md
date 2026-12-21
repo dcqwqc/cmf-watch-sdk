@@ -677,6 +677,14 @@ with the bpm), the stock workout's pause, the battery cost. Calling `hr_callback
 `os_mutex_lock` first stopped the emulator twice ("Guest hit a fatal or unsupported path"); the probe calls it on
 `ui_service`.
 
+## Steps
+
+| Item | Value | Confidence |
+|---|---|---|
+| Today's totals | ux2sys `0x15`, getter `0x100E2C6C`: refreshes, then copies 500 B from `0x3800ACDC` (user block 0 + `0x34E4`). `+0` steps, `+0x1A4` kcal, `+0x18` 24 hourly step counts | high (code, emulator) |
+| Refresh | `0x100C7204`: steps = the algorithm's count (`0x101DA9D2`) + the base u32 `0x3800CB1C`, with floats for distance and kcal; also the week's sums. The stock tile (`0x100A803C`, widgets 1-6) calls the getter on the UI thread | high (code) |
+| Goals | ux2sys `0x33`, getter `0x100E1F08`: 28 B from `0x38007904`, `+0` steps (10000 when 0), `+8` kcal | high (code) |
+
 ## GPS
 
 Ghidra (`scripts/recon/decomp`) on the functions below, the ux2sys table `0x101F4274` and the AT table

@@ -716,6 +716,17 @@ SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion(
 
 `0`, `-1` while the app holds neither sensor, `-11` with no batch yet.
 
+## Steps (loader of 2026-12-22, no ABI bump)
+
+SDK: `Api::steps() -> Option<Steps>` (`today`, `goal`), read when called. Proof: `tests/test_hr_e2e.py` `test_steps`
+(emulator, a synthetic count); not yet on hardware. Stock side: `docs/recon.md`, "Steps".
+
+STEPS record `[0x22, 8, 0, 0, <8 bytes>]`, alone in a batch, in the app block; the loader overwrites the payload with
+today's steps and the goal (u32 LE each). It runs on the UI thread, as the stock steps tile does: the stock getter adds up
+the counter with floats. So a call waits for the UI tick, and for the wake while the panel is dark (not in the face app's
+always-on display). `0`; `-95` on the Watch 3 Pro (its block is not known yet); `-22` on an older loader. Steps are personal
+data: apps do not log them.
+
 ## The back swipe off (SDK only)
 
 `BUTTON`'s `x` tells the crown press (0) from the right swipe (`FROM_SWIPE`, 1). An app that owns back can call
@@ -771,6 +782,7 @@ for it and leaves the feature off its screen.
 | Call | Watch Pro 2 | Watch 3 Pro |
 |---|---|---|
 | `gyroscope` | `-95` (no gyroscope) | yes |
+| `steps` | yes | `-95` |
 | `Class::Music` (the music tile) | yes | `-95` |
 | AUDIO, MIC | yes | `-95` |
 | FILE (`file_read`, `file_write`, `file_delete`, `emoji_read`) | yes | `-95` |

@@ -1,4 +1,4 @@
-//! Heart-rate test app for tests/test_hr_e2e.py (docs/abi-1.4.md, "Heart rate"); a canvas app, no LVGL. Asks for
+//! Heart-rate test app for tests/test_hr_e2e.py (docs/abi-1.4.md, "Heart rate", "Steps"); a canvas app, no LVGL. Asks for
 //! the heart rate at start and shows the latest HEART event. A tap toggles the request, a crown detent panics
 //! (the crash path), BUTTON returns.
 #![no_std]
@@ -9,9 +9,9 @@ use cmf_wp2_app::{Api, BUTTON, CROWN, HEART, TOUCH_DOWN};
 cmf_wp2_app::entry!(main);
 cmf_wp2_app::app_features!(cmf_wp2_app::WIDGET);
 
-// [heart_rate() result, HEART events, last delta, last x]; non-zero initialiser: in .data, fresh at every launch
+// [heart_rate() result, HEART events, last delta, last x, today's steps, their goal (at start and at a tap)]; non-zero initialiser: in .data, fresh at every launch
 #[unsafe(no_mangle)]
-static mut PROBE: [i32; 4] = [-1; 4];
+static mut PROBE: [i32; 6] = [-1; 6];
 
 fn put(i: usize, v: i32) {
     unsafe { (&raw mut PROBE[i]).write_volatile(v) }
@@ -19,6 +19,12 @@ fn put(i: usize, v: i32) {
 
 fn get(i: usize) -> i32 {
     unsafe { (&raw const PROBE[i]).read_volatile() }
+}
+
+fn steps(api: &Api) {
+    let (today, goal) = api.steps().map_or((-1, -1), |s| (s.today as i32, s.goal as i32));
+    put(4, today);
+    put(5, goal);
 }
 
 fn draw(api: &Api, bpm: i16) {
@@ -47,6 +53,7 @@ fn main(api: &'static Api) -> i32 {
     let mut on = true;
     put(0, api.heart_rate(on));
     put(1, 0);
+    steps(api);
     draw(api, 0);
     loop {
         match api.event(u32::MAX) {
@@ -59,6 +66,7 @@ fn main(api: &'static Api) -> i32 {
             Some(e) if e.kind == TOUCH_DOWN => {
                 on = !on;
                 put(0, api.heart_rate(on));
+                steps(api);
             }
             Some(e) if e.kind == CROWN => panic!("crash test"),
             Some(e) if e.kind == BUTTON => {

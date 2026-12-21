@@ -208,6 +208,11 @@ pub const PROP_HR_MODE: u32 = 0x02;
 // (docs/abi-1.4.md, "Music"). Values are u32 but 0x4F (0x82 B: title [0..0x40], artist [0x41..0x81]).
 pub const UX2SYS_GET: u32 = 0x100E_082D;
 pub const PROP_PHONE_LINK: u32 = 0x31;
+// today's totals (0x1F4 B: steps +0, kcal +0x1A4) and the goals (steps +0, kcal +8), as the stock steps tile 0x100A803C
+// and the activity view 0x10081AA4 read them; the first getter adds up the step counter, so it is called, not its cell read
+pub const PROP_TOTALS: u32 = 0x15;
+pub const PROP_GOALS: u32 = 0x33;
+pub const TOTALS_LEN: usize = 0x1F4;
 pub const PROP_MEDIA_AVAILABLE: u32 = 0x4C;
 pub const PROP_MEDIA_PLAYING: u32 = 0x4D;
 pub const PROP_MEDIA_CMD: u32 = 0x4E;

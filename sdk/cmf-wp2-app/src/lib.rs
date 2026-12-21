@@ -97,6 +97,14 @@ pub static MOVES_OFF: &[u8] = &[0x20, 1, 0, 0, 0];
 #[doc(hidden)]
 pub const GPS_FIX_LEN: usize = 20;
 
+/// Today's steps as the watch counts them. Personal data: do not log it or send it unasked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Steps {
+    pub today: u32,
+    /// The daily goal, the stock steps ring's.
+    pub goal: u32,
+}
+
 /// The latest GPS fix as the watch parsed it (docs/abi-1.4.md, "GPS"). Personal data: show it, record it on the
 /// watch if the user asked for that, but never log it or send it unasked.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -486,6 +494,23 @@ impl Api {
     /// older loader.
     pub fn gyroscope(&self, on: bool) -> i32 {
         self.motion_sensor(if on { GYRO_ON } else { GYRO_OFF })
+    }
+
+    /// Today's steps and the goal, read when called: the watch counts them anyway, so it costs nothing to ask once a
+    /// minute. `None` on a loader older than 2026-12-22 and on the Watch 3 Pro.
+    pub fn steps(&self) -> Option<Steps> {
+        if self.abi_minor < 2 {
+            return None;
+        }
+        static mut BUF: [u8; 12] = [0; 12];
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        buf[..4].copy_from_slice(&[0x22, 8, 0, 0]);
+        if (self.lv_submit)(buf.as_ptr(), buf.len()) != 0 {
+            return None;
+        }
+        let b = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(BUF)) };
+        let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        Some(Steps { today: u(4), goal: u(8) })
     }
 
     fn motion_sensor(&self, r: &'static [u8]) -> i32 {

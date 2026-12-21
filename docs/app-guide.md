@@ -494,6 +494,7 @@ One blob of at most `STORE_MAX = 4096` bytes per slot, in `/NAND:/wp2apps/<slot>
 | `accelerometer(on: bool) -> i32` | `0`, `-22` on an older loader | Hands the app the accelerometer the watch runs anyway, as `MOTION` events; same lifecycle as `heart_rate`. `docs/abi-1.4.md`, "Motion" |
 | `gyroscope(on: bool) -> i32` | `0`, `-95` (`E_UNSUPPORTED`) on a Watch Pro 2 (it has none), `-22` on an older loader | The same plus turning speed in `motion()`. Costs battery |
 | `motion() -> Option<Motion>` | the latest batch, `None` without either sensor or on an older loader | up to 5 `samples()` at 25 a second, oldest first: `accel` in mg, `gyro` in 0.1 °/s (`sdk/examples/motion-probe`) |
+| `steps() -> Option<Steps>` | `today` and `goal`, `None` on an older loader and on a Watch 3 Pro | Today's step count, read when called (once a minute is plenty). Personal data. `docs/abi-1.4.md`, "Steps" |
 | `keep_screen_on(on: bool)` | – | Records the wish; the next UI tick takes or drops the stock wake lock. Held only while the app runs and is not paused; dropped on pause, exit, crash, force stop and view delete; taken again on resume. Costs display power: hold it with a deadline (herdr-agents: 20 s after a buzz) |
 
 ### Widget (card left of the watch face)

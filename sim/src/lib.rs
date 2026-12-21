@@ -1011,6 +1011,11 @@ extern "C" fn lv_submit(buf: *const u8, len: usize) -> i32 {
         p[18..20].copy_from_slice(&(if fix > 0 { 30u16 } else { 0 }).to_le_bytes());
         return 0;
     }
+    if wp2_core::lvcmd::steps(rec) {
+        rec[4..8].copy_from_slice(&6543u32.to_le_bytes());
+        rec[8..].copy_from_slice(&10_000u32.to_le_bytes());
+        return 0;
+    }
     // AUDIO write / MIC read with a host pointer (cmf_wp2_app pcm_record)
     if let [0x18, 13, 0, 0, op @ (2 | 7), ref rest @ ..] = *rec {
         if rest.len() == 12 {

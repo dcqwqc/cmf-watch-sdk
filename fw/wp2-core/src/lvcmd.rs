@@ -715,6 +715,12 @@ pub fn motion(buf: &[u8]) -> bool {
     buf.len() == 4 + crate::motion::LEN && buf[..4] == [0x21, crate::motion::LEN as u8, 0, 0]
 }
 
+/// STEPS record (op 0x22, handle 0, payload = 8 bytes the loader overwrites with today's steps and the goal, u32 LE),
+/// alone in a batch (docs/abi-1.4.md, "Steps"). On an older loader op 0x22 is `Malformed` (-22).
+pub fn steps(buf: &[u8]) -> bool {
+    buf.len() == 12 && buf[..4] == [0x22, 8, 0, 0]
+}
+
 /// LV_DIR_LEFT / LV_DIR_RIGHT.
 pub const DIR_LEFT: u8 = 1;
 pub const DIR_RIGHT: u8 = 2;
@@ -1383,6 +1389,13 @@ mod tests {
         assert_eq!(validate(cmf_wp2_app::HEART_ON, &Table::new(), 0), Err(Error::Malformed));
         assert_eq!(sensor(cmf_wp2_app::GPS_ON), Some((crate::gps::SENSOR_GPS, true)));
         assert_eq!(sensor(cmf_wp2_app::GPS_OFF), Some((crate::gps::SENSOR_GPS, false)));
+    }
+
+    #[test]
+    fn steps_record() {
+        let buf = [0x22, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(steps(&buf) && !steps(&buf[..11]));
+        assert_eq!(validate(&buf, &Table::new(), 0), Err(Error::Malformed), "what an older loader answers");
     }
 
     #[test]

@@ -17,6 +17,8 @@ ELF = paths.ROOT / "sdk/target/thumbv7em-none-eabi/release/hr-probe"
 WEAR, OWNER, BPM = 0x3804B30C, 0x3804B30F, 0x3804B310  # wp2_core::stock HR_*
 REQUESTS = 0x38048D16 + 5  # stock start/stop request count of the HEARTRATE algorithm (docs/recon.md)
 RESULT, EVENTS, DELTA, X = range(4)  # PROBE, hr-probe main.rs
+STEPS_BASE = 0x3800CB1C  # u32, steps before the algorithm's own count (docs/recon.md, "Steps")
+STEPS_GOAL = 0x38007904  # u32
 POPUP = 0x3800FAF4  # u8 flags, u16 ids at +2 / +4 (docs/recon.md, set_popup_msgbox)
 AOD_MSGBOX = 0x113  # msgbox_cache_popup(0x113, 0) from the launcher's AOD enter 0x100677C0
 HR_CHECKS = 0x3801A5D4  # check_hb_is_exceptional: at 5 the stock drops every HR request
@@ -41,6 +43,23 @@ class HeartRateTest(unittest.TestCase):
     def shot(self, emu, name):
         w, h, rgb = emu.frame()
         save_png(OUT / f"{name}.png", w, h, rgb)
+
+    def test_steps(self):
+        """Today's steps come from the stock getter, which adds its counter to this base; the goal is the user's."""
+        with harness.installed(["loader", "hr-probe"], name="steps") as (emu, port):
+            dismiss_popup(emu)
+            harness.ready(emu)
+            harness.open_apps(emu)
+            emu.poke(STEPS_BASE, struct.pack("<I", 6543))
+            emu.poke(STEPS_GOAL, struct.pack("<I", 8000))
+            tap_row(emu, 0)
+            emu.sleep(2)
+            addr = harness.u32(emu, START + harness.APP_BLOCK_OFF) + harness.symbol(ELF, "PROBE") + 16
+            self.assertEqual(struct.unpack("<2i", emu.peek(addr, 8)), (6543, 8000))
+            emu.poke(STEPS_BASE, struct.pack("<I", 70001))  # past 16 bits
+            emu.send("t 1 233 233", "t 0 233 233", pause=1)
+            self.assertEqual(struct.unpack("<2i", emu.peek(addr, 8)), (70001, 8000))
+            self.assertNotIn("ZEPHYR FATAL ERROR", emu.uart())
 
     def test_heart_rate(self):
         OUT.mkdir(parents=True, exist_ok=True)
