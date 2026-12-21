@@ -8,9 +8,15 @@ vibration lab. See `docs/specs/` for the design and `docs/plans/` for the curren
 
 Building an app → read `docs/app-guide.md` first; images → `docs/bitmap-assets.md` (baked `bitmaps/*.png`,
 `Api::pixels`, LVGL `IMAGE_SRC`, phone streaming, limits) and `docs/emulator-windows.md` for the Windows
-emulator loop. LVGL apps always use the system font and the stock look from
-`cmf_wp2_app::stock` (`stock::font`, `stock::theme`, `page`/`title`/`row`): never LVGL's default font or an own
-palette unless the owner asks.
+emulator loop.
+
+UI, apps and our own firmware screens alike: **native components, the Storage look** (`docs/ui-style.md`, read it
+before writing or changing a screen). Stock LVGL objects through `cmf_wp2_app::lv` + `cmf_wp2_app::stock`
+(`stock::page` with the round scroll bar and the crown, `stock::font` plus `StockFont::F24M`, the stock colours), in
+the style of the Storage app and the loader's long-press sheet: full-width 418 px pills, a 44 px glyph built of
+rounded shapes, a font32M title over a grey font24M line, the accent for an "on" state. A canvas (`Surface`) only for
+screens that are a drawing (games, sketching, maps, per-frame animation). Never LVGL's default font or an own palette
+unless the owner asks.
 
 ## Hard rules
 
@@ -33,6 +39,7 @@ docs/recon.md stock app.bin findings for the loader (from plan 1, task 1)
 docs/firmwares.md how firmwares are laid out, built and added
 docs/stub-hooks.md recipe for a new stub hook (patch site, header field, patcher, test)
 docs/storage-inspection.md read-only storage/app-catalog service (Storage::open probes for it)
+docs/ui-style.md how every screen looks and is built: native components, the Storage look
 docs/accent-color.md the active watch face's accent color and the user's watch-wide accent setting (Accent::open, get/set; wire format, palette, agent notes)
 docs/bitmap-assets.md bitmap assets and phone-to-watch image streaming (wire format, limits, receiver)
 docs/emoji.md emoji pack for the stock notifications (format, install slot, stub hook)

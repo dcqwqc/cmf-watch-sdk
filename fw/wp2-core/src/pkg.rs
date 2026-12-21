@@ -123,6 +123,7 @@ pub const ICON_BYTES: u32 = ICON_SIDE * ICON_SIDE * 3;
 pub const FEATURES: usize = 8;
 pub const F_WIDGET: u8 = 1;
 pub const F_PAGE: u8 = 2;
+pub const F_FACE: u8 = 4;
 
 pub fn features(d: &[u8]) -> u8 {
     match d {

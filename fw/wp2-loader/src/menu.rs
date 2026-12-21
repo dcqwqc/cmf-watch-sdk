@@ -192,12 +192,53 @@ pub const VER_W: i32 = 64;
 pub const NAME_W: i32 = COL_W - TEXT_X - PAD_R - VER_W - 8;
 pub const PAD_BOTTOM: i32 = 466 - TITLE_Y - ROW_H;
 
-// the long-press sheet: title, then buttons top-down (up to four: widget, page, delete, cancel)
-pub const SHEET_TITLE_Y: i32 = 64;
-pub const SHEET_W: i32 = 280;
-pub const SHEET_H: i32 = 72;
+// The long-press sheet, Storage-style: the app's icon, name and size on top, then rows (glyph, title, grey state)
+// that scroll with the finger and the crown; SHEET_PAD lets the last row scroll up to the middle.
+pub const SHEET_ICON_Y: i32 = 36;
+pub const SHEET_NAME_Y: i32 = SHEET_ICON_Y + ICON + 8;
+pub const SHEET_SIZE_Y: i32 = SHEET_NAME_Y + 44;
+pub const SHEET_X: i32 = 24;
+pub const SHEET_W: i32 = 418;
+pub const SHEET_H: i32 = 112;
+pub const SHEET_CANCEL_H: i32 = 88;
+pub const SHEET_TOP: i32 = 228;
+pub const SHEET_GAP: i32 = 10;
+pub const SHEET_GLYPH: i32 = 44;
+pub const SHEET_GLYPH_X: i32 = 34;
+pub const SHEET_TEXT_X: i32 = 98;
+pub const SHEET_PAD: i32 = (466 - SHEET_CANCEL_H) / 2;
 pub const fn sheet_y(i: usize) -> i32 {
-    130 + 84 * i as i32
+    SHEET_TOP + (SHEET_H + SHEET_GAP) * i as i32
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Glyph {
+    Widget,
+    Page,
+    Face,
+    Delete,
+    /// a plain centred button (Cancel)
+    None,
+}
+
+/// One row of the sheet: `state` in grey under the title, in the accent when `on`; `data` goes to the callback.
+#[derive(Clone, Copy)]
+pub struct SheetRow {
+    pub glyph: Glyph,
+    pub title: &'static [u8],
+    pub state: &'static [u8],
+    pub on: bool,
+    pub data: usize,
+}
+
+// "79.4 KiB": the package size under the name in the sheet
+pub fn size_text(bytes: u32) -> Text {
+    let tenths = (bytes as u64 * 10 + 512) / 1024;
+    let mut t = num(b"", false, (tenths / 10) as u32);
+    let n = t.iter().position(|&b| b == 0).unwrap_or(0);
+    t[n..n + 2].copy_from_slice(&[b'.', b'0' + (tenths % 10) as u8]);
+    t[n + 2..n + 6].copy_from_slice(b" KiB");
+    t
 }
 
 // the double press picker's "Off" row: its CLICKED user data, past every app row
@@ -252,6 +293,7 @@ pub mod lv {
     const HEAD: usize = 64;
     const BLOCK: u32 = HEAD as u32 + ICON_BYTES;
     #[cfg(not(feature = "wp3"))] const FONT_PATH: &[u8] = b"/NAND:A/font32M.font\0"; #[cfg(feature = "wp3")] const FONT_PATH: &[u8] = b"/NAND:B/font32M.font\0";
+    #[cfg(not(feature = "wp3"))] const SMALL_PATH: &[u8] = b"/NAND:A/font24M.font\0"; #[cfg(feature = "wp3")] const SMALL_PATH: &[u8] = b"/NAND:B/font24M.font\0";
 
     // repr(C): the e2e probe reads it by offset
     #[repr(C)]
@@ -266,10 +308,14 @@ pub mod lv {
         thumbs: [*mut u8; ROWS],
         thumb_dsc: [ImgDsc; ROWS],
         dsc: [ImgDsc; ROWS],
-        // "Delete?" over the list after a long press, on the screen; NULL when closed
+        // the long-press sheet over the list, on the screen, and its scroll bar; NULL when closed
         confirm: Obj,
         // the "Apps" title: recolored with the user's accent each time the list shows (an app may have changed it)
         title: Obj,
+        confirm_bar: Obj,
+        // the sheet's second font (states, size), open while the sheet is
+        small: [u32; 8],
+        small_open: bool,
     }
 
     #[repr(C)]
@@ -295,6 +341,9 @@ pub mod lv {
         dsc: [NO_DSC; ROWS],
         confirm: null_mut(),
         title: null_mut(),
+        confirm_bar: null_mut(),
+        small: [0; 8],
+        small_open: false,
     };
 
     fn ui() -> &'static mut Ui {
@@ -494,30 +543,128 @@ pub mod lv {
         u.bar = bar;
     }
 
-    // The action sheet over the list after a long press: the app's name, then one button per (text, red, user data),
-    // all CLICKED to `cb`. Close it from the timer, not from the callback (it runs on its own children).
-    pub fn confirm(scr: Obj, name: &Text, buttons: &[(&[u8], bool, usize)], cb: Cb) {
+    // The action sheet over the list after a long press, for list row `row`: the app's icon, name and size, then
+    // `rows`, all CLICKED to `cb` with their data. It scrolls (finger, crown) with its own round bar; the list gets the
+    // knob back on close. Close it from the timer, not from the callback (it runs on its own children).
+    pub fn confirm(scr: Obj, row: usize, entry: &Entry, rows: &[SheetRow], cb: Cb) {
         let u = ui();
         if u.cont.is_null() || !u.confirm.is_null() {
             return;
         }
         let font = if u.font_open { u.font.as_ptr() as u32 } else { LV_FONT_DEFAULT };
+        u.small_open = stock!(LVGL_BITMAP_FONT_OPEN, fn(*mut u32, *const u8) -> i32)(u.small.as_mut_ptr(), SMALL_PATH.as_ptr()) == 0;
+        let small = if u.small_open { u.small.as_ptr() as u32 } else { font };
         let lh = unsafe { *(font as *const i32).add(2) }.clamp(1, ROW_H);
+        let sh = unsafe { *(small as *const i32).add(2) }.clamp(1, ROW_H);
         let c = panel(scr, 0, 0, 466, 466, BLACK);
+        style(c, LV_STYLE_PAD_BOTTOM, SHEET_PAD as u32, 0);
         style(c, LV_STYLE_TEXT_FONT, font, 0);
         style(c, LV_STYLE_TEXT_COLOR, WHITE, 0);
-        let t = label(c, COL_X, SHEET_TITLE_Y, COL_W, lh, name);
+        let ix = (466 - ICON) / 2;
+        let icon = match u.icons.get(row) {
+            Some(b) if !b.is_null() => {
+                let img = stock!(LV_IMG_CREATE, fn(Obj) -> Obj)(c);
+                stock!(LV_IMG_SET_SRC, fn(Obj, *const ImgDsc))(img, &u.dsc[row]);
+                stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(img, ix, SHEET_ICON_Y);
+                img
+            }
+            _ => {
+                let l = disc(c, ix, SHEET_ICON_Y, ICON, LETTER_BG);
+                let t = label(l, 0, (ICON - lh) / 2, ICON, lh, &initial(entry));
+                style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+                l
+            }
+        };
+        stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(icon, FLAG_CLICKABLE);
+        let t = label(c, COL_X, SHEET_NAME_Y, COL_W, lh, &name_text(entry));
         style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
-        for (i, &(text, red, data)) in buttons.iter().enumerate() {
-            let b = panel(c, (466 - SHEET_W) / 2, sheet_y(i), SHEET_W, SHEET_H, if red { RED } else { ROW_BG });
-            style(b, LV_STYLE_RADIUS, (SHEET_H / 2) as u32, 0);
+        let t = label(c, COL_X, SHEET_SIZE_Y, COL_W, sh, &size_text(entry.size));
+        style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+        style(t, LV_STYLE_TEXT_FONT, small, 0);
+        style(t, LV_STYLE_TEXT_COLOR, GREY, 0);
+        let mut y = SHEET_TOP;
+        for r in rows {
+            let h = if r.glyph == Glyph::None { SHEET_CANCEL_H } else { SHEET_H };
+            let b = panel(c, SHEET_X, y, SHEET_W, h, ROW_BG);
+            y += h + SHEET_GAP;
+            style(b, LV_STYLE_RADIUS, (h / 2) as u32, 0);
             style(b, LV_STYLE_BG_COLOR, ROW_PRESSED, STATE_PRESSED);
-            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(b, cb, CLICKED, data);
-            let l = label(b, 0, (SHEET_H - lh) / 2, SHEET_W, lh, &self::text(text));
-            style(l, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(b, cb, CLICKED, r.data);
+            if r.glyph == Glyph::None {
+                let l = label(b, 0, (h - lh) / 2, SHEET_W, lh, &self::text(r.title));
+                style(l, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+                stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(l, FLAG_CLICKABLE);
+                continue;
+            }
+            glyph(b, r.glyph, SHEET_GLYPH_X, (h - SHEET_GLYPH) / 2);
+            let w = SHEET_W - SHEET_TEXT_X - 40;
+            let top = (h - lh - sh - 4) / 2;
+            let l = label(b, SHEET_TEXT_X, top, w, lh, &self::text(r.title));
+            if r.glyph == Glyph::Delete {
+                style(l, LV_STYLE_TEXT_COLOR, RED, 0);
+            }
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(l, FLAG_CLICKABLE);
+            let l = label(b, SHEET_TEXT_X, top + lh + 4, w, sh, &self::text(r.state));
+            style(l, LV_STYLE_TEXT_FONT, small, 0);
+            style(l, LV_STYLE_TEXT_COLOR, if r.on { u32::from(crate::accent::effective().rgb) } else { GREY }, 0);
             stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(l, FLAG_CLICKABLE);
         }
+        // the list's knob and bar give way to the sheet's (as `build`); the last knob object registered wins
+        stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(u.cont, FLAG_KNOB);
+        stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(u.bar, FLAG_HIDDEN);
+        let bar = stock!(JX_SCROLL_BAR_CREATE, fn(Obj) -> Obj)(scr);
+        stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(bar, 462, 462);
+        stock!(JX_SCROLL_BAR_SET_SCROLL_OBJ, fn(Obj, Obj))(bar, c);
+        stock!(JX_SCROLL_BAR_SET_KNOB, fn(Obj, bool))(bar, true);
+        stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(bar, ALIGN_CENTER_OBJ, 0, 0);
+        stock!(LV_DISP_ADD_KNOB_OBJ, fn(Obj))(c);
         u.confirm = c;
+        u.confirm_bar = bar;
+    }
+
+    // a filled circle of `d` px; the glyphs are built of these and of rounded bars, as Storage's
+    fn disc(parent: Obj, x: i32, y: i32, d: i32, color: u32) -> Obj {
+        bar(parent, x, y, d, d, color, d / 2)
+    }
+
+    fn bar(parent: Obj, x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32) -> Obj {
+        let o = panel(parent, x, y, w, h, color);
+        style(o, LV_STYLE_RADIUS, radius as u32, 0);
+        stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(o, FLAG_CLICKABLE);
+        o
+    }
+
+    // 44 px glyphs at (x, y) of the row
+    fn glyph(p: Obj, g: Glyph, x: i32, y: i32) {
+        match g {
+            // two wide tiles, as on a widget card
+            Glyph::Widget => {
+                bar(p, x, y + 4, 44, 16, WHITE, 6);
+                bar(p, x, y + 24, 44, 16, GREY, 6);
+            }
+            // a page next to the face: a screen and the face's edge beside it
+            Glyph::Page => {
+                bar(p, x + 2, y + 2, 28, 40, WHITE, 8);
+                bar(p, x + 34, y + 8, 8, 28, GREY, 4);
+            }
+            // Storage's watch: strap, case, dial, hands
+            Glyph::Face => {
+                bar(p, x + 13, y - 3, 18, 50, WHITE, 4);
+                disc(p, x + 4, y + 5, 36, WHITE);
+                disc(p, x + 9, y + 10, 26, ROW_BG);
+                bar(p, x + 20, y + 14, 3, 12, WHITE, 1);
+                bar(p, x + 20, y + 24, 10, 3, RED, 1);
+            }
+            // a bin: lid, handle, body with two slots
+            Glyph::Delete => {
+                bar(p, x + 16, y + 1, 12, 5, RED, 2);
+                bar(p, x + 4, y + 6, 36, 5, RED, 2);
+                bar(p, x + 8, y + 14, 28, 29, RED, 5);
+                bar(p, x + 16, y + 19, 3, 18, ROW_BG, 1);
+                bar(p, x + 25, y + 19, 3, 18, ROW_BG, 1);
+            }
+            Glyph::None => {}
+        }
     }
 
     /// the list's container (466 x 466 at 0, 0), what the back swipe drags (swipe.rs); NULL before build
@@ -532,7 +679,15 @@ pub mod lv {
     pub fn close_confirm() {
         let u = ui();
         if !u.confirm.is_null() {
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(u.confirm, FLAG_KNOB);
             stock!(LV_OBJ_DEL, fn(Obj))(core::mem::replace(&mut u.confirm, null_mut()));
+            stock!(LV_OBJ_DEL, fn(Obj))(core::mem::replace(&mut u.confirm_bar, null_mut()));
+            if core::mem::take(&mut u.small_open) {
+                stock!(LVGL_BITMAP_FONT_CLOSE, fn(*mut u32))(u.small.as_mut_ptr());
+            }
+            if !u.cont.is_null() {
+                stock!(LV_DISP_ADD_KNOB_OBJ, fn(Obj))(u.cont);
+            }
         }
     }
 
@@ -614,6 +769,14 @@ pub mod lv {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_text_kib() {
+        let s = |b| { let t = super::size_text(b); String::from_utf8(t[..t.iter().position(|&c| c == 0).unwrap()].to_vec()).unwrap() };
+        assert_eq!(s(2048), "2.0 KiB");
+        assert_eq!(s(81306), "79.4 KiB");
+        assert_eq!(s(0), "0.0 KiB");
+    }
+
     use super::*;
     use wp2_core::pkg::crc32;
 

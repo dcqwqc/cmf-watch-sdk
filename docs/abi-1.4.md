@@ -428,6 +428,13 @@ can't be read back. So the stub answers its own release:
   (1.0.1.77): a row per app"). The Watch Pro 2 stub is unchanged.
 - Stub 26 (no ABI bump): the slot count is the model's: 24 on the Watch 3 Pro, still 16 on the Watch Pro 2 ("24 app
   slots on the Watch 3 Pro" below).
+- Stub 27 (no ABI bump): an app as the watch face. Stub header version 13 adds `face_presenter` after
+  `settings_layout`: `wp2apps firmware` puts it in the clock view's record (id 16) in place of the stock presenter
+  `0x1006E3F5`. At the view's PRELOAD it reads `/NAND:/wp2apps/face` (one byte, the slot; `layout::FACE_PATH`): with
+  that package there and the loader loading, the loader runs in view 16 as in a page (`StubRam::face_app`,
+  `cards::page_or_face`), else every message goes to the stock presenter. A BLE `DELETE` of the face app removes the
+  file. The stub's `aod` hook (`view.rs wp2_aod`) keeps the panel lit over the face app when the AOD setting is on;
+  the loader sends the app `AOD` (delta 1 at screen-off, 0 at wake). Emulator: `tests/test_face_app_e2e.py`.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

@@ -1,5 +1,5 @@
-"""Custom Apps: a long press on a row opens the sheet (Add widget / Add page for what the app declared, then Delete,
-Cancel); Delete removes the app, Cancel keeps it (loader menu.rs)."""
+"""Custom Apps: a long press on a row opens the sheet (Widget / Page / Watch face for what the app declared, then
+Delete, Cancel); Delete removes the app, Cancel keeps it (loader menu.rs)."""
 import json
 import unittest
 from unittest import skipUnless
@@ -8,9 +8,10 @@ from tests.e2e import harness
 from tests.test_demo_e2e import save_png
 
 ROW_Y = lambda row: 180 + 128 * row  # menu row centres, as harness.open_app
-SHEET_Y = lambda i: 130 + 84 * i + 36  # sheet button centres: menu.rs sheet_y
-# hello declares a widget and a page (two buttons first), api-demo nothing
-HELLO_CANCEL, DEMO_DELETE = (233, SHEET_Y(3)), (233, SHEET_Y(0))
+SHEET_Y = lambda i: 228 + 122 * i + 56  # sheet row centres before scrolling: wp2-loader menu.rs sheet_y
+# hello declares a widget, a page and a face (three rows first: Cancel is below the screen, at y 328 once the
+# crown scrolls the sheet to its end), api-demo nothing
+HELLO_CANCEL, DEMO_DELETE = (233, 328), (233, SHEET_Y(0))
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd and gdb)")
@@ -28,6 +29,7 @@ class MenuDeleteTest(unittest.TestCase):
             emu.send(f"t 0 200 {ROW_Y(0)}", pause=2)
             shot("confirm")
             self.assertEqual(emu.peek(harness.STUB_RAM + 6, 1), b"\xff", "the long press launched the app")
+            emu.send(*["r -80"] * 12, pause=2)
             press(*HELLO_CANCEL)
             shot("cancelled")  # both rows still there (a `list` here would pop "Paired" over the menu)
             # Delete removes row 1 (api-demo) and the list is built again

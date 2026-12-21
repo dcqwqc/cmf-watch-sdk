@@ -15,6 +15,9 @@ const PER_CARD: u8 = 2;
 /// view ids 0xF8 + slot: the app in that slot as a whole page (stub view table, `wp2apps firmware`)
 pub const PAGE_VIEW: u16 = 0xF8;
 
+/// the stock clock view: with an app as the face (stub 27) the loader runs in it as in a page
+pub const FACE_VIEW: u16 = 0x10;
+
 pub type Cards = [u8; BYTES];
 
 #[derive(Debug, PartialEq)]
@@ -24,6 +27,12 @@ pub fn page_slot(view_id: u32) -> Option<u8> {
     let s = view_id.wrapping_sub(PAGE_VIEW as u32);
     // pages are the Watch Pro 2's (16 slots): 0xF8 + 16 on is not checked against its stock view table
     (s < crate::model::WP2.app_slots).then_some(s as u8)
+}
+
+/// The app slot a loader in `view_id` runs as a page: a page view's, or the face app's in the clock view
+/// (`face_app` = StubRam::face_app, NO_FACE without one).
+pub fn page_or_face(view_id: u32, face_app: u8) -> Option<u8> {
+    page_slot(view_id).or((view_id == FACE_VIEW as u32 && face_app != crate::layout::NO_FACE).then_some(face_app))
 }
 
 fn len(c: &Cards) -> usize {
@@ -243,5 +252,14 @@ mod tests {
         assert_eq!(page_slot(0xF0), None);
         assert_eq!(page_slot(0x107), Some(15));
         assert_eq!(page_slot(0x108), None);
+    }
+
+    #[test]
+    fn face_view_runs_the_face_app() {
+        use crate::layout::NO_FACE;
+        assert_eq!(page_or_face(0x10, 3), Some(3));
+        assert_eq!(page_or_face(0x10, NO_FACE), None);
+        assert_eq!(page_or_face(0xF9, 3), Some(1));
+        assert_eq!(page_or_face(0xF0, 3), None);
     }
 }

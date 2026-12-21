@@ -4,7 +4,7 @@
 use cmf_wp2_app::{Api, BUTTON, CROWN};
 
 cmf_wp2_app::entry!(main);
-cmf_wp2_app::app_features!(cmf_wp2_app::WIDGET | cmf_wp2_app::PAGE);
+cmf_wp2_app::app_features!(cmf_wp2_app::WIDGET | cmf_wp2_app::PAGE | cmf_wp2_app::FACE);
 
 const BACKGROUNDS: [u16; 4] = [0x0000, 0x001F, 0x07E0, 0xF800];
 const NAMES: [&str; 4] = ["Colour: black", "Colour: blue", "Colour: green", "Colour: red"];

@@ -15,7 +15,6 @@ RUNNING = harness.STUB_RAM + 6
 ROW_Y = lambda row: harness.APPS_ROW_Y + 104 * row  # list rows: 96 px and 8 apart (docs/recon.md)
 MUSIC_VIEW = 0x90  # stock row 12's target (docs/recon.md "Stock app list")
 LOADER_VIEW = 0xF0
-SHEET_Y = lambda i: 130 + 84 * i + 36  # sheet button centres: wp2-loader menu.rs sheet_y
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd and gdb)")
@@ -46,8 +45,11 @@ class CinderAppListTest(unittest.TestCase):
             emu.send(f"t 0 200 {ROW_Y(0)}", pause=2)
             self.assertEqual(harness.focused(emu), LOADER_VIEW)
             self.assertEqual(emu.peek(RUNNING, 1), b"\xff", "the long press started the app")
-            save_png(OUT / "sheet.png", *emu.frame())  # Add widget, Add page, Delete, Cancel
-            emu.send(f"t 1 233 {SHEET_Y(3)}", f"t 0 233 {SHEET_Y(3)}", pause=3)
+            save_png(OUT / "sheet.png", *emu.frame())  # icon, name, size, Widget, Page, Watch face, …
+            # Delete and Cancel are below the screen: the crown scrolls the sheet to its end (Cancel at y 328, Delete above)
+            emu.send(*["r -80"] * 12, pause=2)
+            save_png(OUT / "sheet-end.png", *emu.frame())
+            emu.send("t 1 233 328", "t 0 233 328", pause=3)
             self.assertEqual(harness.focused(emu), harness.APPLIST_VIEW)
             save_png(OUT / "sheet-back.png", *emu.frame())
 

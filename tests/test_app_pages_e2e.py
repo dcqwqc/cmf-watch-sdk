@@ -17,7 +17,7 @@ RUNNING = harness.STUB_RAM + 6
 APP_FLAGS, APP_PAUSED = harness.STUB_RAM + 0xA, 2
 CARDS_STORE = 0x38007880  # wp2-core stock.rs
 ROW_Y = lambda row: 180 + 128 * row  # menu row centres, as harness.open_app
-SHEET_Y = lambda i: 130 + 84 * i + 36  # sheet button centres: wp2-loader menu.rs sheet_y
+SHEET_Y = lambda i: 228 + 122 * i + 56  # sheet row centres before scrolling: wp2-loader menu.rs sheet_y
 
 
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator, netsimd, gdb and llvm-nm)")
@@ -52,12 +52,12 @@ class AppPagesTest(unittest.TestCase):
 
             harness.open_menu(emu)
             self.long_press(emu, rows.index("hello"))
-            self.shot(emu, "1-sheet-hello")  # Add widget, Add page, Delete, Cancel
+            self.shot(emu, "1-sheet-hello")  # Widget, Page, Watch face, Delete, Cancel
             self.assertEqual(emu.peek(RUNNING, 1), b"\xff", "the long press launched the app")
-            self.tap(emu, 233, SHEET_Y(1))  # Add page
+            self.tap(emu, 233, SHEET_Y(1))  # Page
             self.long_press(emu, rows.index("vibration-lab"))
-            self.shot(emu, "2-sheet-lab")  # Add widget, Delete, Cancel
-            self.tap(emu, 233, SHEET_Y(0))  # Add widget
+            self.shot(emu, "2-sheet-lab")  # Widget, Delete, Cancel
+            self.tap(emu, 233, SHEET_Y(0))  # Widget
             cards = self.cards(emu)
             self.assertEqual(cards[0][:4], bytes([2, 0, 0xF8 + hello, 0]), "hello's page first")
             self.assertEqual(cards[1][:7], bytes([1, 0, 2, 0x40, 0, 0x40, lab + 1]), "lab's widget next to Apps")

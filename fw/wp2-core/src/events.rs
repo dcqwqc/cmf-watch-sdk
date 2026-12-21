@@ -26,6 +26,9 @@ pub const GPS: u8 = 11;
 pub const TOUCH_MOVE: u8 = 12;
 // no ABI bump (docs/abi-1.4.md, "Motion"): x, y, delta = acceleration X, Y, Z in mg
 pub const MOTION: u8 = 13;
+// stub 27, no ABI bump (docs/app-guide.md, "Watch face"): the face app's always-on display, delta = 1 the screen
+// sleeps into it (the app draws its dim face, the panel stays lit), 0 it woke up
+pub const AOD: u8 = 14;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Debug)]

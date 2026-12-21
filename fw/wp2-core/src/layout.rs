@@ -57,7 +57,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      "Double press" row of the stock Settings (fw/wp2-stub/src/settings.rs); stub header version 12
 // 26 = the slot count is the model's (`Model::app_slots`): 24 on the Watch 3 Pro (16..23 in files G..K, N..P), still
 //      16 on the Watch Pro 2
-pub const STUB_VERSION: u32 = 26;
+// 27 = an app as the watch face: the clock view's presenter is the stub's (view.rs wp2_face_presenter), which runs
+//      the loader with the app in /NAND:/wp2apps/face (FACE_PATH) or the stock face; its always-on display
+//      (view.rs wp2_aod); stub header version 13
+pub const STUB_VERSION: u32 = 27;
 // this build's stub takes the model's slot count
 const _: () = assert!(STUB_VERSION >= STUB_MODEL_SLOTS);
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
@@ -133,6 +136,10 @@ pub fn slot_name(slot: u8) -> u8 {
 pub fn name_slot(c: u8) -> Option<u8> {
     SLOT_NAMES.iter().position(|&n| n == c).map(|i| i as u8)
 }
+
+// the app that is the watch face (`app_features!(FACE)`, "Watch face"): one byte, its slot; no file = the stock face.
+// Written by the loader's Apps menu, read by the stub when the face view is laid out
+pub const FACE_PATH: &[u8] = b"/NAND:/wp2apps/face\0";
 
 // not inlined: the stub has a fixed 0x3000 bytes and calls it from many places
 #[inline(never)]
@@ -240,14 +247,19 @@ pub struct StubRam {
     pub opens: u32,
     // e2e: the slide's length in ms instead of open.rs SLIDE_MS (0), to catch frames in the middle of it
     pub open_ms: u16,
-    // figOS: 1 while the screen sleeps into the always-on display figOS draws (the figOS stub's AOD hook sets it,
-    // the late-resume hook wfproc.rs wp2_wake clears it)
+    // 1 while the screen sleeps into the always-on display figOS (its stub's AOD hook) or the face app (stub 27, the
+    // face presenter at SUSPEND, view.rs wp2_aod) draws; the late-resume hook wfproc.rs wp2_wake clears it
     pub aod: u8,
     // stub 25: millis() | 1 of the last crown press the launcher got, 0 = none (fw/wp2-stub/src/key.rs)
     pub press_at: u32,
     // stub 25: the Settings row's subtitle, the picked app's name or "Off" (fw/wp2-stub/src/settings.rs)
     pub pick_name: [u8; 25],
+    // stub 27: the app that is the watch face while the clock view (16) lives, from FACE_PATH at its PRELOAD; NO_FACE
+    // = the stock face. The loader takes the slot from here when it runs in view 16 (cards.rs face_slot)
+    pub face_app: u8,
 }
+
+pub const NO_FACE: u8 = 0xFF;
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
 

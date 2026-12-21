@@ -581,7 +581,24 @@ An app can also be a whole page of its own next to the watch face, a swipe away 
   next time the face shows.
 - Examples: `hello` (says "hello page"), `herdr-agents`; `tests/test_app_pages_e2e.py`.
 
-`wp2apps info app.wp2app` lists what a package declares (`"features": ["widget", "page"]`). The record is 8 bytes in
+### Watch face (in place of the stock face)
+
+An app can also be the watch face itself (stub 27, Cinder and FMC).
+
+- Declare it: `cmf_wp2_app::app_features!(… | cmf_wp2_app::FACE);`. A long press on its row → "Watch face" makes it
+  the face ("Is the watch face" in the accent); the row again gives the stock face back. One app at a time.
+- It runs as a page does, in the clock view (16): `api.on_page()` is `true`, the crown press and the button stay with
+  the watch, swiping to the cards gives `PAUSE`, back `RESUME`. Every stock way home (the crown press, return to face,
+  waking up) lands on it.
+- Deleting the app gives the stock face back; so does a missing package or a loader that does not load.
+- The selection is `/NAND:/wp2apps/face` (one byte, the slot), written by the loader's sheet.
+- A face shows the time itself: call `api.status_bar(false)`, or the loader's status-bar time sits over it.
+- Always-on display: with the watch's AOD setting on, screen-off keeps the panel lit and sends `AOD` (`delta` 1); the
+  app draws its own ambient frame (few lit pixels: the time in grey, nothing else) and gets `AOD` with `delta` 0 on
+  wake. With AOD off the screen just goes dark, as for any app.
+- Examples: `face-clock` (native LVGL, the stock look, AOD); `hello` (says "hello page"); `tests/test_face_app_e2e.py`.
+
+`wp2apps info app.wp2app` lists what a package declares (`"features": ["widget", "page", "face"]`). The record is 8 bytes in
 `.wp2info` after the icon (`"WP2F"`, flags, models), so a package with it installs on any loader; an older loader just offers no
 "Add widget" / "Add page". `"models"` lists the watches it runs on (Watch 3 Pro section above).
 
@@ -923,6 +940,8 @@ blanks, a random source and a phone-side host. In the kit: rounded arc caps, a s
 repaints only the changed sector.
 
 ## 5a. LVGL apps (ABI 1.2)
+
+How screens should look (native components, the Storage look, row and glyph values): `docs/ui-style.md`.
 
 Instead of drawing with `rect`, an app can build a screen from the watch's own LVGL 8.3 widgets, fonts and
 scrolling. Contract, records and budgets: `docs/abi-1.2.md`. Examples: `sdk/examples/ui-gallery` (every widget in

@@ -1,6 +1,7 @@
 use core::ffi::c_void;
 use wp2_core::heap::{self, RES};
-use wp2_core::layout::{stub_ram, StubRam, E_NOMEM, LOADER_SLOT};
+use wp2_core::fs;
+use wp2_core::layout::{slot_path, stub_ram, StubRam, E_NOMEM, FACE_PATH, LOADER_SLOT, NO_FACE};
 use wp2_core::load::load;
 
 const PRELOAD: u32 = 2;
@@ -31,6 +32,7 @@ pub extern "C" fn wp2_gone_view(_view_id: u32, msg: u32, _data: *mut c_void) -> 
     0
 }
 
+#[inline(never)]
 pub extern "C" fn wp2_view_proc(view_id: u32, msg: u32, data: *mut c_void) -> i32 {
     let ram = stub_ram();
     ram.trace[ram.trace_head as usize % ram.trace.len()] = (msg << 16) | view_id;
@@ -83,6 +85,87 @@ pub extern "C" fn wp2_view_proc(view_id: u32, msg: u32, data: *mut c_void) -> i3
         ram.loader_state = 0;
     }
     rc
+}
+
+const SUSPEND: u32 = 0x82;
+// JX402 1.0.0.73 (docs/recon.md, "figOS firmware, AOD"): the ux2sys getter and the AOD-on property early-suspend reads
+// right after SUSPEND; the view stack's top id; the panel's mode (1 lit, AOD); the launcher's state, whose +0x1D bit 0
+// makes late-resume run AOD exit; the stock AOD enter (opens the overlay, msgbox 0x113)
+const PROP_GET: u32 = 0x101A_D0E9;
+const PROP_AOD: u32 = 0x6E;
+const TOP_VIEW: u32 = 0x1018_94A9;
+const PANEL_AOD: u32 = 0x100F_0A81;
+const LAUNCHER_AOD: usize = 0x3801_92C0 + 0x1D;
+const STOCK_AOD_ENTER: u32 = 0x1006_77C1;
+const CLOCK_VIEW: u32 = 0x10;
+
+/// Header version 11 `aod`, in place of early-suspend's `bl` of the stock AOD enter (the AOD setting is on): the face
+/// app on top (its SUSPEND set `aod`) keeps the panel lit with no stock overlay and draws its own always-on face (the
+/// loader sends it AOD); anything else gets the stock AOD. Late-resume's AOD exit (the launcher bit) blanks the panel
+/// mode again and `wp2_wake` clears `aod`.
+pub extern "C" fn wp2_aod() {
+    let ram = stub_ram();
+    let top: extern "C" fn() -> u32 = unsafe { core::mem::transmute(TOP_VIEW as usize) };
+    if ram.aod != 0 && ram.face_app != NO_FACE && top() == CLOCK_VIEW {
+        let panel: extern "C" fn(u32) = unsafe { core::mem::transmute(PANEL_AOD as usize) };
+        unsafe {
+            let bits = LAUNCHER_AOD as *mut u8;
+            bits.write_volatile(bits.read_volatile() | 1);
+        }
+        panel(1);
+    } else {
+        ram.aod = 0;
+        let stock: extern "C" fn() = unsafe { core::mem::transmute(STOCK_AOD_ENTER as usize) };
+        stock();
+    }
+}
+
+/// The stock clock view's presenter (view table record of id 16, `+8`), 1.0.0.73.
+const CLOCK_PRESENTER: u32 = 0x1006_E3F5;
+type Presenter = extern "C" fn(u32, *mut c_void, u32, *mut c_void) -> i32;
+
+/// Header version 12: the clock view's presenter. At PRELOAD it reads FACE_PATH: an app that is there runs as the
+/// face through the loader, as a page does (`wp2_view_proc`); none, its package gone or a loader that does not load
+/// gives the stock face, and so does every later message of that view. A presenter gets (id, view data, msg, param),
+/// a proc (id, msg, param, or the view data for none, docs/recon.md "View table").
+pub extern "C" fn wp2_face_presenter(view_id: u32, data: *mut c_void, msg: u32, param: *mut c_void) -> i32 {
+    let ram = stub_ram();
+    if msg == PRELOAD {
+        ram.face_app = face_slot(true);
+    }
+    if ram.face_app != NO_FACE {
+        if msg == SUSPEND {
+            // the screen sleeps: into the AOD when its setting is on (the loader keeps drawing, wp2_aod)
+            let get: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(PROP_GET as usize) };
+            ram.aod = (get(PROP_AOD) as u8 != 0) as u8;
+        }
+        let rc = wp2_view_proc(view_id, msg, if msg == PRELOAD || param.is_null() { data } else { param });
+        if msg != PRELOAD || rc >= 0 {
+            return rc;
+        }
+        ram.face_app = NO_FACE;
+    }
+    let stock: Presenter = unsafe { core::mem::transmute(CLOCK_PRESENTER as usize) };
+    stock(view_id, data, msg, param)
+}
+
+/// The face app's slot in FACE_PATH (one byte), NO_FACE without the file. `installed`: only while its package is
+/// there too.
+#[inline(never)]
+pub fn face_slot(installed: bool) -> u8 {
+    let mut f: fs::File = [0; 0x2C];
+    let mut b = [NO_FACE; 1];
+    if fs::open(&mut f, FACE_PATH, fs::READ) >= 0 {
+        fs::read(&mut f, &mut b);
+        fs::close(&mut f);
+    }
+    if installed && b[0] != NO_FACE {
+        if fs::open(&mut f, &slot_path(b[0], false), fs::READ) < 0 {
+            return NO_FACE;
+        }
+        fs::close(&mut f);
+    }
+    b[0]
 }
 
 fn loader(ram: &StubRam) -> Proc {
