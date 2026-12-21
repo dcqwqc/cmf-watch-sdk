@@ -434,7 +434,9 @@ can't be read back. So the stub answers its own release:
   that package there and the loader loading, the loader runs in view 16 as in a page (`StubRam::face_app`,
   `cards::page_or_face`), else every message goes to the stock presenter. A BLE `DELETE` of the face app removes the
   file. The stub's `aod` hook (`view.rs wp2_aod`) keeps the panel lit over the face app when the AOD setting is on;
-  the loader sends the app `AOD` (delta 1 at screen-off, 0 at wake). Emulator: `tests/test_face_app_e2e.py`.
+  the loader sends the app `AOD` (delta 1 at screen-off, 0 at wake). The stock stops the UI timer some ms after
+  screen-off, so in AOD every `present` and LVGL batch posts the loader's view a message that draws it (`display.rs`
+  `wake_ui`). Emulator: `tests/test_face_app_e2e.py`.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

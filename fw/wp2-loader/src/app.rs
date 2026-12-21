@@ -272,6 +272,7 @@ extern "C" fn present() {
     }
     // after the box: the UI thread that sees READY flushes the frame first (main.rs tick)
     READY.store(true, Ordering::Release);
+    crate::display::wake_ui();
 }
 
 extern "C" fn next_event(ev: *mut Event, timeout_ms: u32) -> bool {

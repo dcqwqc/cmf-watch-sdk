@@ -184,6 +184,7 @@ mod view {
                 // the face app (view 16) sleeps into its own always-on face: the display keeps going (stub 27 aod)
                 let ambient = m.asleep && ambient(view_id, m);
                 crate::display::set_suspended(m.asleep && !ambient);
+                crate::display::set_ambient(ambient);
                 if ambient || core::mem::take(&mut m.ambient) {
                     to_app(Event { kind: AOD, delta: ambient as i16, ..Event::default() });
                 }
@@ -204,6 +205,7 @@ mod view {
                 swipe::clear();
                 app::stop_app();
                 crate::display::set_suspended(false);
+                crate::display::set_ambient(false);
                 hold_face(false);
                 menu::lv::delete();
                 ui::delete();
@@ -665,7 +667,7 @@ mod view {
         }
         // read before the flush: a frame the app publishes after it waits for the next tick's
         let up = ready();
-        ui::flush(ui::PUBLISHED.swap(wp2_core::gfx::EMPTY, Ordering::Acquire));
+        ui::flush_published();
         // the stub slides this view in from the stock list once its first screen is in it (fw/wp2-stub/src/open.rs)
         if !m.ready_told && up {
             m.ready_told = true;

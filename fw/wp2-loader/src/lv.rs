@@ -230,6 +230,7 @@ fn submit_ui(p: usize, len: usize, display_open: bool) -> i32 {
     REQ_PTR.store(p as u32, Ordering::Relaxed);
     REQ_LEN.store(len as u32, Ordering::Relaxed);
     STATE.store(PENDING, Ordering::Release);
+    crate::display::wake_ui();
     while STATE.load(Ordering::Acquire) != DONE {
         // Suspend can stop the UI timer before it claims this request.
         if display_open

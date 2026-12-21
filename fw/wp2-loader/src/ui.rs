@@ -245,6 +245,17 @@ pub fn flush(b: u32) {
     count(3, ((x1 + 1 - x0) * (y1 + 1 - y0)) as u32);
 }
 
+/// UI thread: what the app published since the last call.
+pub fn flush_published() {
+    flush(PUBLISHED.swap(gfx::EMPTY, Ordering::Acquire));
+}
+
+/// UI thread: draws what is invalid now, not at LVGL's next timer.
+#[cfg(not(feature = "wp3"))]
+pub fn refresh() {
+    stock!(LV_REFR_NOW, fn(Obj))(ui().disp);
+}
+
 // app thread: the part of the screen a draw call touched
 pub fn mark(b: u32) {
     PENDING.store(gfx::merge(PENDING.load(Ordering::Relaxed), b), Ordering::Relaxed);

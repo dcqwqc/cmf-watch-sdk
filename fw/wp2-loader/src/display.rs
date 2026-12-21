@@ -21,6 +21,9 @@ static STATE: AtomicU8 = AtomicU8::new(OFF);
 static BACK: AtomicU32 = AtomicU32::new(0);
 static REQUEST: AtomicU32 = AtomicU32::new(0);
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
+// the face app's always-on display (stub 27): the stock stops the UI timer some ms after SUSPEND, so a frame or an
+// LVGL batch that came later stayed off the panel until the wake. Each one posts the frame message instead.
+static AMBIENT: AtomicBool = AtomicBool::new(false);
 // the shell's view got the focus back: the stock resumed LVGL's refresh, the next tick pauses it again
 static REPAUSE: AtomicBool = AtomicBool::new(false);
 // the queued RGB888 frame (Command::PresentRgb): its pixels, and its area packed x0, y0, x1, y1 (i16 each); 0: none
@@ -88,6 +91,18 @@ pub fn set_suspended(suspended: bool) {
     if active() {
         // The UI timer may stop as soon as the screen goes dark.
         app::display_pause_changed();
+    }
+}
+
+pub fn set_ambient(on: bool) {
+    AMBIENT.store(on, Ordering::Release);
+}
+
+/// App thread: a frame or a batch is ready for the UI thread. Its timer takes it, but in the always-on display.
+pub fn wake_ui() {
+    #[cfg(not(feature = "wp3"))]
+    if AMBIENT.load(Ordering::Acquire) {
+        post_frame_message();
     }
 }
 
@@ -228,6 +243,11 @@ pub fn on_frame_message() {
     if FRAME_MESSAGE_PENDING.swap(false, Ordering::Relaxed) {
         app::pause_tick();
         tick();
+        if AMBIENT.load(Ordering::Acquire) {
+            crate::lv::tick();
+            ui::flush_published();
+            ui::refresh();
+        }
     }
 }
 
