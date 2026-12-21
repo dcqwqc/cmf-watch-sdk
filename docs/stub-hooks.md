@@ -7,7 +7,7 @@ Watch 3 Pro has its own header (`firmwares/fmc/wp3-stub`, `WP3_*` in `firmware.p
 ## 1. Find the patch site
 
 - Look in `docs/recon.md` first. Most stock handlers are already named there (launcher key handler, view stack push,
-  gestures, AOD, wake, …).
+  gestures, AOD, wake, the Settings list, …). To add a row to a stock list, follow "Settings: Double press".
 - Disassemble: `uv run python scripts/recon/thumb_dis.py 0x1005DB08 40`. The first run extracts the stock app.bin
   into `runs/recon/app.bin`. For C pseudocode: `scripts/recon/decomp` (Ghidra).
 - Pick the narrowest site:
@@ -38,7 +38,7 @@ Watch 3 Pro has its own header (`firmwares/fmc/wp3-stub`, `WP3_*` in `firmware.p
 - Add the site's constants with their stock value (`KEY_LITERAL, STOCK_KEY = …`), plus a comment pointing to recon.
 - In `add_stub`, register the version in `header = {…}`, extend the unpacked tuple (`(*rest[5:], *(0,) * N)[:N]`)
   and `hooks`, raise `range(1, n + 1)`, then add the `put(...)`.
-- Add a unit test in `tests/test_firmware.py` (copy `test_v12_key_hook`): stock bytes at the site, our pointer
+- Add a unit test in `tests/test_firmware.py` (copy `test_v12_key_and_settings_hooks`): stock bytes at the site, our pointer
   after `patch`.
 
 ## 5. Build and prove it in the emulator
@@ -52,5 +52,3 @@ scripts/e2e tests.test_<feature>_e2e             # emulator, netsim, gdb with th
 e2e input: `c 1`/`c 0` presses the crown, `r 80` turns it, `t 1 x y`/`t 0 x y` touches. Use `emu.send(...)`
 (125 ms between lines). For state, read `emu.peek(harness.STUB_RAM + off, n)`, `harness.focused(emu)` (the view)
 and `harness.read_file`. Look at the screenshots (`save_png`) before you call a UI done.
-
-If the hook moves the loader's long-press sheet buttons, use `harness.sheet_y(n, i)` in tests.
