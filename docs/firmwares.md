@@ -117,3 +117,11 @@ Release: FMC and Cinder go through `.github/workflows/fmc-release.yml` and `scri
 `cinder` there, firmware only (it takes the Watch Pro 2 App Loader): one FMC record of kind `custom` (FMC Companion
 offers only the newest `patched` record, so FMC users are never offered Cinder), its id in the repository variable
 `FMC_LIVE_PATCHED_CINDER`, tags `cinder-stub-vN`, a concurrency group of its own.
+
+## Page dots (Cinder)
+
+While the face and its card pages move, and 2 s after, a dot per page shows at 6 o'clock over them (header version 16,
+`post: Some(dots::wp2_post)`), as figOS's `fig_page_indicator`: a dark band along the rim, faint dots, a bright one that
+stretches between two pages. `wp2apps firmware` points the view manager's one call of the composer's post at the stub,
+which adds a layer. With one page (no cards) there are none. Findings: docs/recon.md "Page dots"; e2e:
+tests/test_cinder_dots_e2e.py.

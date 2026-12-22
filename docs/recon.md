@@ -1427,6 +1427,26 @@ is deleted.
 | Cinder list → view 240 | the stub's slide waits for `StubRam.open_ready`, which the loader sets once its first screen is up (the app's first frame, or the menu, the sheet or an error); the app's frame is in the view before it moves | high (emulator) |
 | Not checked | a real watch: two live views for the 200 ms (memory, the corner copy per step), the screen going off mid-slide (the slide is timed, so it lands at its end on the next tick; not run), stock views whose presenter fills in later than 48 ms (they slide in with what they had) | — |
 
+## Page dots (stub 33, Cinder)
+
+Ghidra on the view manager's post `0x1018CDF4`, the composer `0x1010184C`/`0x10101264`, `view_set_drag_pos`
+`0x1018BB04`, `view_cache_init2` `0x1018A4E0`; the emulator (`tests/test_cinder_dots_e2e.py`).
+
+| Item | Finding | Confidence |
+|---|---|---|
+| Post | `0x1018CDF4` walks the view list from the head (top) and fills up to **3** layers from the last slot down, then the only `bl 0x1010184C` (`display_composer_post(layers, count, flags)`) at **`0x1018D0BE`**, on `lvglworkq` (the UI thread), with no lock held | high (emulator) |
+| Layer (`0x24` B) | `+0` graphic buffer (0 = colour), `+4` colour, `+8` crop, `+0x10` frame (4 × i16, ends included), `+0x18` blending (0 none; 2 with the colour's alpha), `+0x1B` 0 = the composer references the buffer until the frame is out, `+0x1C` cleanup callback, `+0x20` its data. Index 0 is the bottom. The composer logs `supported layer num` (at most 3) | high |
+| Layers in use | the face at rest 1, two pages while they move 2, so one is free. Only the dirty area is posted: every frame is cut to it | high (emulator) |
+| Graphic buffer (`0x20` B) | `0x101D78FD (buf, w, h, format, usage, stride px, pixels)` fills one in place; references at `+0x1C` (1 = only its owner's) | high (static) |
+| A frame on request | `view_set_drag_pos` joins (`0x101BEC29`) the area into `mgr + 0x10`, sets bit 0 of the view's `+0x11` and of `mgr + 0x5E`, under the mutex `mgr + 0x64` (`mgr` = `0x380439B4`); the next vsync posts it. The focused view is at `mgr + 0x44` | high (emulator) |
+| Pages | the view cache's descriptor at `*(u32 *)0x3804398C` (0 = none up): `+1` bit 0 = wraps, `+2` u8 count, `+4` the view ids; by default 16, 208, 209 with wrap on. Page `i` at x means the list is at `i * 466 - x`; the view manager moves the page that comes in round the end to the right side | high (emulator) |
+| Our layer | the pages' pixels at 6 o'clock copied from the layers below, the dots blended over (`wp2_core::dots`), RGB565. An ARGB layer would need no copy, but the emulator's display engine takes RGB565 and alpha masks only, so it could not be proven | high (emulator) |
+| Memory | one block while they show (buffers and mask: 6 B a pixel, about 12 KB for 3 pages, 37 KB for 8), given back after the fade, once the composer holds neither buffer | high (emulator) |
+| Queue | the composer cuts a frame at the round panel's 7 bands (one queue entry each, 21 in all) and drops the frame with under 7 free; none was dropped with the dots on | high (static, emulator log) |
+| Emulator only: old pixels after the dots | the first partial frame of one layer after a composed one is sent twice, first with the last direct transfer's size and address (a 16 px edge of the previous card stayed on the music card). The LCD driver sets the DMA's address and size before its start bit (`0x1010AD32`..`0x1010AD4E`), so an old address means the DMA is not running; the emulator starts on bit 31 of `0x4006402C` alone, which the source change `0x1010AAC0` writes back. It happens without the dots too (a full frame then covers it) | high (static, emulator log); not seen on a watch either way |
+| Cost | the same swipes in the emulator: 14.9 posts/s on average without the hook, 13.7 with it | medium (one run) |
+| Not checked | a real watch: the third layer and the copy's cost at the panel's frame rate, and stale CPU cache lines over what the GPU drew | — |
+
 ## figOS firmware, stage 1 (docs/specs/2026-12-19-figos-firmware-design.md)
 
 Emulator probes 2026-12-19 on the FMC `app-wp2.bin` (stub 15) with the view table copy edited by hand: the clock's

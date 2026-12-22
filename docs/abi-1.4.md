@@ -472,7 +472,8 @@ can't be read back. So the stub answers its own release:
   `0x6000` and `STUB_MAX` to `0x7000`. Stub 14 with Grid View is `0x5CE2` bytes (Cinder's `0x6212`, over the region):
   the region went to `0x8000` and `STUB_MAX` to `0x9000`. Stub 25 with the double press and the Settings row is
   `0x81BD` bytes for Cinder (over the region, the FMC one `0x6AA4`): the region went to `0xA000` and `STUB_MAX` to
-  `0xB000`.
+  `0xB000`. Stub 33 with Cinder's page dots is `0x9F1F` bytes (225 short of the region, and CI's compiler differs):
+  the region went to `0xC000` and `STUB_MAX` to `0xD000`.
   The phone's `0x906D` view card carries the id as `u16` LE: `02 00 07 01` is slot 15's page.
 - **Widgets.** `0x40` with `param_id = slot + 1`, so `1..16`.
 - **Loader.** Reads the stub's release from `StubRam.stub_version` behind `version_magic = "WPSV"` (stub 8 sets both

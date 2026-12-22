@@ -6,6 +6,7 @@ pub mod alarm;
 pub mod applist;
 pub mod ble;
 pub mod card;
+pub mod dots;
 pub mod emoji;
 pub mod key;
 pub mod open;
@@ -88,6 +89,9 @@ pub struct StubHeader {
     pub ble_disconn_1: Option<unsafe extern "C" fn()>,
     pub ble_disconn_2: Option<unsafe extern "C" fn()>,
     pub ble_disconn_3: Option<unsafe extern "C" fn()>,
+    /// version 16: replaces the view manager's `bl` of the composer's post (0x1018D0BE, dots.rs): the page dots; None
+    /// keeps the stock's
+    pub post: Option<extern "C" fn(*const dots::Layer, u32, u32) -> i32>,
 }
 
 /// Where link.ld puts `.header`.
@@ -103,7 +107,7 @@ unsafe impl Sync for StubHeader {}
 /// The stock set of hooks; `wp2apps firmware` reads the header back (src/wp2apps/firmware.py, add_stub).
 pub const HEADER: StubHeader = StubHeader {
     magic: *b"WP2S",
-    version: 15,
+    version: 16,
     boot: wp2_boot,
     ble: ble::wp2_ble_default,
     view_proc: view::wp2_view_proc,
@@ -138,6 +142,7 @@ pub const HEADER: StubHeader = StubHeader {
     ble_disconn_1: Some(ble::wp2_ble_disconnect_1),
     ble_disconn_2: Some(ble::wp2_ble_disconnect_2),
     ble_disconn_3: Some(ble::wp2_ble_disconnect_3),
+    post: None,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

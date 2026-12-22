@@ -26,7 +26,7 @@ pub fn span(y: i32, w: i32) -> (i32, i32) {
     ((w - s) / 2, (w - 1 + s) / 2 + 1)
 }
 
-fn isqrt(n: u32) -> u32 {
+pub(crate) fn isqrt(n: u32) -> u32 {
     let mut x = 0u32;
     let mut b = 1u32 << 30;
     let mut n = n;

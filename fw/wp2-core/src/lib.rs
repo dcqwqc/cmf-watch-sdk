@@ -5,6 +5,7 @@ pub mod accent;
 pub mod alarm;
 pub mod cards;
 pub mod chan;
+pub mod dots;
 pub mod emoji;
 pub mod etc2;
 pub mod events;

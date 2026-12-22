@@ -69,8 +69,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 32 = Watch 3 Pro widget cards and app pages: the app widget (wgt_reg 0x18 in a relocated table), page views
 //      0x151 + slot, PUSH for all 24 slots, long press in the stock app list opens the loader's sheet; the Watch Pro 2
 //      stub is unchanged
-// next = emoji packs are gone: EMOJI_SLOT answers BadRequest, a pack left on the watch is deleted at boot (emoji.rs)
-pub const STUB_VERSION: u32 = 32;
+// 33 = Cinder: page dots at 6 o'clock while the face's pages move and 2 s after (fw/wp2-stub/src/dots.rs), stub header
+//      version 16. Every firmware: emoji packs are gone, EMOJI_SLOT answers BadRequest and a pack left on the watch is
+//      deleted at boot (emoji.rs)
+pub const STUB_VERSION: u32 = 33;
 // this build's stub takes every model's slot count
 const _: () = assert!(STUB_VERSION >= crate::model::WP2.slots_stub && STUB_VERSION >= crate::model::WP3.slots_stub);
 /// the Watch 3 Pro's first stub with widget cards and app pages (the loader's sheet offers them from this one on)
@@ -285,6 +287,14 @@ pub struct StubRam {
     // stub 32: bumped after every write of a `.wgt` record (the stub's PUSH, the loader's save_widget). The Watch 3
     // Pro keeps a card view alive across swipes to the face and back, so its card redraws on a change (update, 1 s)
     pub widget_generation: u32,
+    // stub 33: Cinder's page dots (fw/wp2-stub/src/dots.rs): when they show, their lv_timer, the block
+    // with two graphic buffers (drawn into in turn) and the dots::mask for `dots_n` pages, 1 = they are on the panel
+    pub dots: crate::dots::Show,
+    pub dots_timer: u32,
+    pub dots_block: u32,
+    pub dots_n: u8,
+    pub dots_turn: u8,
+    pub dots_drawn: u8,
 }
 
 pub const NO_FACE: u8 = 0xFF;
@@ -359,6 +369,8 @@ mod tests {
         assert_eq!(offset_of!(StubRam, open_ms), 0xC24);
         // stub 28, read by tests/test_alarm_e2e.py
         assert_eq!(offset_of!(StubRam, alarms), 0xC4C);
+        // stub 33, read by tests/test_cinder_dots_e2e.py
+        assert_eq!((offset_of!(StubRam, dots), offset_of!(StubRam, dots_block)), (0xD00, 0xD14));
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 

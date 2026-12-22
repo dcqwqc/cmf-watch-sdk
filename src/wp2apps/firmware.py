@@ -17,7 +17,7 @@ STUB_RAM_SIZE = 0x1000
 APP_VBASE = 0x10000000
 NOR_APP_OFFSET = 0x24000
 NOR_APP_SIZE = 0x34B000
-STUB_MAX = 0xB000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
+STUB_MAX = 0xD000  # own budget, the NOR app partition has ~964 KiB after app.bin (docs/recon.md)
 STUB_HEADER = struct.Struct("<4sIIIIIII")
 # header version 2 adds the watch face guard's hooks (fw/wp2-stub/src/wfguard.rs)
 STUB_HEADER_V2 = struct.Struct("<4sIIIIIII5I")
@@ -54,6 +54,10 @@ BLE_DISCONN_SITES = (
     (0x100CC130, 0x101B9A32),  # "wewear connect: 0"
     (0x100E0568, 0x101464B4),  # r4 == 0 disconnect-only block
 )
+# header version 16 adds the composer's post (fw/wp2-stub/src/dots.rs): the view manager's only call of
+# display_composer_post (docs/recon.md "Page dots")
+STUB_HEADER_V16 = struct.Struct("<4sIIIIIII5I5IIIIIIIIIIIIIIII3II")
+POST_CALL, STOCK_POST = 0x1018D0BE, 0x1010184C
 AOD_CALL, STOCK_AOD_ENTER = 0x1005E13C, 0x100677C0
 # header version 12 adds the launcher's key callback (fw/wp2-stub/src/key.rs): the literal it registers with
 # ui_manager_register_callback(3, …) at 0x1005DEAC (docs/recon.md "Launcher key handler"); and setlist_view's layout
@@ -482,20 +486,20 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
               6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8, 9: STUB_HEADER_V9,
               10: STUB_HEADER_V10, 11: STUB_HEADER_V11, 12: STUB_HEADER_V12,
               13: STUB_HEADER_V13, 14: STUB_HEADER_V14,
-              15: STUB_HEADER_V15}.get(version, STUB_HEADER)
+              15: STUB_HEADER_V15, 16: STUB_HEADER_V16}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
     types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push, face, \
         refuse, refused, aod, key, settings, face_presenter, emoji_rom, \
-        *ble_disconn = (*rest[5:], *(0,) * 23)[:23]
+        *ble_disconn, post = (*rest[5:], *(0,) * 24)[:24]
     if emoji_rom:
         raise ValueError("bad stub header: emoji_rom is set by add_emoji")
     base = APP_VBASE + STUB_OFFSET
     hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push, face,
-             refuse, aod, key, settings, face_presenter, *ble_disconn)
+             refuse, aod, key, settings, face_presenter, *ble_disconn, post)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in range(1, 16) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in range(1, 17) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if gesture:
@@ -576,6 +580,8 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         put(out, GESTURE_LITERAL, struct.pack("<I", STOCK_GESTURE), struct.pack("<I", gesture))
     if push:
         put(out, PUSH_JUMP_CALL, thumb_bl(PUSH_JUMP_CALL, STOCK_JUMP), thumb_bl(PUSH_JUMP_CALL, push & ~1))
+    if post:
+        put(out, POST_CALL, thumb_bl(POST_CALL, STOCK_POST), thumb_bl(POST_CALL, post & ~1))
     if aod:
         put(out, AOD_CALL, thumb_bl(AOD_CALL, STOCK_AOD_ENTER), thumb_bl(AOD_CALL, aod & ~1))
     if key:
