@@ -198,6 +198,16 @@ GUARD_WP3 = (
     (0x1015533A, 0x100BA94C, FORCED_REBOOT),
     (0x100D58B2, 0x100D48B4, WF_PARSE),
 )
+# Watch Pro 1 D395 (ats3085c_jx_watch_ext_nor_max) 11.0.0.57 (docs/recon-wp1.md): lazy-entry stub appended at
+# the end of stock app.bin inside the 0x1A0000-byte fw0_sys partition (0x4780 bytes available).
+WP1_STOCK_SHA256_PREFIX = "c1575158e9c741df"
+WP1_NOR_APP_SIZE = 0x1A0000
+WP1_STUB_OFFSET = 0x19B880
+WP1_STUB_MAX = WP1_NOR_APP_SIZE - WP1_STUB_OFFSET
+WP1_SCREEN_W, WP1_SCREEN_H = 410, 502
+WP1_VIEW_ID = 0x00F0
+WP1_STUB_HEADER = struct.Struct("<4sIHHHHIIII")
+WP1_HEADERS = {1: WP1_STUB_HEADER}
 # list style descriptor +0xC: its layout; the same slot of the waterfall style ("Grid View", 0x101EB184)
 APPLIST_LAYOUT = 0x101EB160
 STOCK_APPLIST_LAYOUT = 0x1005EEE5
@@ -740,6 +750,42 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
             put(out, lit, struct.pack("<I", WP3_HEAP_OLD), struct.pack("<I", WP3_HEAP_NEW))
         put(out, WP3_BOOT_CALL, thumb_bl(WP3_BOOT_CALL, WP3_STOCK_HEAP_INIT), thumb_bl(WP3_BOOT_CALL, boot & ~1))
         put(out, WP3_BLE_CALL, thumb_bl(WP3_BLE_CALL, WP3_STOCK_BLE_READ), thumb_bl(WP3_BLE_CALL, ble & ~1))
+
+
+def patch_wp1(app: bytes, stub: bytes) -> bytes:
+    """Watch Pro 1 (D395 / 11.0.0.57): appends fw/wp1-stub at WP1_STUB_OFFSET and recomputes ACTH checksums.
+    Version 1 is append-only (zero modifications to stock code or view tables; stock boot and BLE OTA stay untouched)."""
+    if not hashlib.sha256(app).hexdigest().startswith(WP1_STOCK_SHA256_PREFIX):
+        raise ValueError("not the stock D395 11.0.0.57 app.bin (sha256 mismatch)")
+    out = bytearray(app)
+    add_stub_wp1(out, stub)
+    fix_acth(out)
+    check_acth(out, max_len=WP1_NOR_APP_SIZE)
+    return bytes(out)
+
+
+def add_stub_wp1(out: bytearray, stub: bytes) -> None:
+    """Validates a WP1S stub header (fw/wp1-stub) and appends it 4-byte-aligned at WP1_STUB_OFFSET."""
+    if len(stub) < WP1_STUB_HEADER.size:
+        raise ValueError("bad wp1 stub header")
+    magic, version, width, height, view_id, reserved, view_proc, view_name, read_accel, set_hr = (
+        WP1_STUB_HEADER.unpack_from(stub)
+    )
+    if (magic != b"WP1S" or version not in WP1_HEADERS or width != WP1_SCREEN_W
+            or height != WP1_SCREEN_H or view_id != WP1_VIEW_ID or reserved != 0):
+        raise ValueError("bad wp1 stub header")
+    base = APP_VBASE + WP1_STUB_OFFSET
+    if not all(p & 1 and base <= (p & ~1) < base + len(stub) for p in (view_proc, read_accel, set_hr)):
+        raise ValueError("bad wp1 stub header: code pointer outside stub")
+    if not base <= view_name < base + len(stub):
+        raise ValueError("bad wp1 stub header: view_name outside stub")
+    padded_len = len(stub) + (-len(stub) % 4)
+    if padded_len > WP1_STUB_MAX:
+        raise ValueError(f"wp1 stub takes {padded_len:#x} bytes; the limit is {WP1_STUB_MAX:#x}")
+    if len(out) != WP1_STUB_OFFSET:
+        raise ValueError(f"wp1 app.bin is {len(out):#x} bytes; the stub goes at {WP1_STUB_OFFSET:#x}")
+    out += stub
+    out += bytes(-len(out) % 4)
 
 
 def add_emoji(out: bytearray, font: bytes) -> None:

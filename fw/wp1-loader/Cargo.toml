@@ -1,0 +1,11 @@
+[package]
+name = "wp1-loader"
+description = "Relocatable NOR app loader and hardware API table for CMF Watch Pro 1 (D395 / 11.0.0.57)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "wp1-loader"
+test = false
+bench = false

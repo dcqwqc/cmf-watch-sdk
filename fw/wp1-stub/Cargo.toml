@@ -1,0 +1,11 @@
+[package]
+name = "wp1-stub"
+description = "Clean-room firmware stub appended to CMF Watch Pro 1 (D395 / 11.0.0.57) stock app.bin"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "wp1-stub"
+test = false
+bench = false

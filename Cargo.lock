@@ -29,6 +29,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wp1-loader"
+version = "0.1.0"
+
+[[package]]
+name = "wp1-stub"
+version = "0.1.0"
+
+[[package]]
 name = "wp2-core"
 version = "0.1.0"
 dependencies = [

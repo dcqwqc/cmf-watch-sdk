@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+mkdir -p "$ROOT/target/wp1"
+(
+  cd "$ROOT/fw"
+  cargo build --release -p wp1-stub -p wp1-loader
+)
+
+llvm-objcopy -O binary \
+  "$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-stub" \
+  "$ROOT/target/wp1/wp1-stub.bin"
+llvm-objcopy -O binary \
+  "$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-loader" \
+  "$ROOT/target/wp1/wp1-loader.bin"
+
+echo "Built WP1 binaries:"
+ls -lh "$ROOT/target/wp1/wp1-stub.bin" "$ROOT/target/wp1/wp1-loader.bin"
