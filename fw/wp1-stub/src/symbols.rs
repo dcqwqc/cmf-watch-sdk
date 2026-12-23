@@ -14,7 +14,7 @@ pub const CUSTOM_VIEW_ID: u16 = 0x00F0;
 
 /// WP1 model byte in `WP2A` package header offset `0x38` (`wp2apps.package.LOADER_MODELS["wp1"]`).
 pub const WP1_LOADER_MODEL: u8 = 3;
-pub const WP1_LOADER_MAX_BYTES: u32 = 0x10000;
+pub const WP1_LOADER_MAX_BYTES: u32 = 0x20000;
 
 /// View lifecycle messages verified from `clocksel_subview` (`0x10080358`) and `calc_view` (`0x1007FDBC`).
 pub const MSG_VIEW_PRELOAD: u8 = 2;

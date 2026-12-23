@@ -164,6 +164,8 @@ def _frame_stats(ppm_path: Path) -> dict[str, int]:
         plum = sum(c for c, rgb in colors if 46 <= rgb[2] <= 75 and rgb[2] > rgb[0] + 20 and rgb[1] <= 28)
         gold = sum(c for c, rgb in colors if rgb[0] >= 130 and rgb[1] >= 105 and rgb[2] <= 25)
         pink = sum(c for c, rgb in colors if rgb[0] >= 115 and rgb[2] >= 95 and rgb[1] <= 55)
+        # ABI 1.2 direct RGB565 pixel canvas emerald (#28E860 -> ~(28,159,66) at brightness level 2).
+        emerald = sum(c for c, rgb in colors if rgb[1] >= 120 and rgb[1] - rgb[0] >= 80 and rgb[1] - rgb[2] >= 50)
     return {
         "w": w,
         "h": h,
@@ -178,6 +180,7 @@ def _frame_stats(ppm_path: Path) -> dict[str, int]:
         "plum": plum,
         "gold": gold,
         "pink": pink,
+        "emerald": emerald,
     }
 
 
@@ -377,6 +380,7 @@ class Wp1StubE2eTest(unittest.TestCase):
                 self.assertGreater(astats["indigo"], 30000, f"missing standalone app indigo bg: {astats}")
                 self.assertGreater(astats["plum"], 30000, f"missing standalone app plum cards: {astats}")
                 self.assertGreater(astats["gold"], 300, f"missing gold WP1 APP: LAB header: {astats}")
+                self.assertGreater(astats["emerald"], 8000, f"missing ABI 1.2 direct RGB565 pixel canvas: {astats}")
                 self.assertGreater(astats["pink"], 10000, f"missing pink APP BUZZ button: {astats}")
                 self.assertGreater(astats["white"], 800, f"missing live battery/sensor text: {astats}")
 

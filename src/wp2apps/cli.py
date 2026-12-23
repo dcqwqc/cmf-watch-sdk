@@ -629,7 +629,7 @@ def parser():
     wp1_actions = wp1_cmd.add_subparsers(dest="action", required=True)
     for name, help_ in (
         ("audit", "Run anti-brick safety audit on a WP1 AOTA firmware image (offline)"),
-        ("revert-image", "Build a verified higher-version 100% stock 11.0.0.57 rollback AOTA (offline)"),
+        ("revert-image", "Build a verified higher-version 100%% stock 11.0.0.57 rollback AOTA (offline)"),
         ("info", "Read WP1 telemetry (battery, accel, HR, installed slots)"),
         ("push", "Upload a .wp2app loader (slot L) or app (slot 0..15) to /NOR:/"),
         ("delete", "Delete a slot (0..15 or L) from /NOR:/"),

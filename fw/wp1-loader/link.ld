@@ -1,4 +1,4 @@
-MEMORY { LOADER (rwx) : ORIGIN = 0, LENGTH = 0x10000 }
+MEMORY { LOADER (rwx) : ORIGIN = 0, LENGTH = 0x20000 }
 
 ENTRY(loader_main)
 

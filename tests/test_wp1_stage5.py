@@ -174,6 +174,9 @@ class Wp1Stage6BlankOsBootTest(unittest.TestCase):
             nor_path.write_bytes(nor)
             shutil.copyfile(rom, tmp / "probe-rom.bin")
             uart_log = tmp / "uart0.log"
+            frame_ppm = tmp / "frame.ppm"
+            env = os.environ.copy()
+            env["QEMU_WP1_FRAME"] = str(frame_ppm)
             qproc = subprocess.Popen(
                 [
                     str(qemu),
@@ -185,6 +188,7 @@ class Wp1Stage6BlankOsBootTest(unittest.TestCase):
                     "-serial", "none",
                     "-chardev", f"file,id=wp1-console,path={uart_log}",
                 ],
+                env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -194,13 +198,31 @@ class Wp1Stage6BlankOsBootTest(unittest.TestCase):
                 while time.monotonic() < end:
                     if uart_log.is_file():
                         uart = uart_log.read_text(encoding="utf-8", errors="replace")
-                        if "Stage 6 blank-canvas kernel ready" in uart:
+                        if "Stage 6 blank-canvas kernel ready" in uart and frame_ppm.is_file() and frame_ppm.stat().st_size > 100000:
                             break
                     time.sleep(0.1)
                 self.assertIn("[WP1-BLANK-OS] ATS3085C Cortex-M4F booted (zero OEM code)", uart)
+                self.assertIn("410x502 ICNA3310 RGB565 frame presented via DMA1+LCDC", uart)
                 self.assertIn("Stage 6 blank-canvas kernel ready", uart)
                 self.assertNotIn("EXCEPTION TRAP", uart)
                 self.assertNotIn("PANIC", uart)
+
+                from PIL import Image
+                art_dir = ROOT / "runs/wp1-e2e"
+                art_dir.mkdir(parents=True, exist_ok=True)
+                with Image.open(frame_ppm) as im:
+                    im = im.convert("RGB")
+                    self.assertEqual(im.size, (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
+                    im.save(art_dir / "stage6-blank-os.png")
+                    colors = im.getcolors(maxcolors=250000) or []
+                    white = sum(c for c, rgb in colors if rgb == (255, 255, 255))
+                    sage = sum(c for c, rgb in colors if 150 <= rgb[0] <= 190 and rgb[1] >= 215 and 150 <= rgb[2] <= 190)
+                    sky = sum(c for c, rgb in colors if 150 <= rgb[0] <= 190 and 190 <= rgb[1] <= 220 and rgb[2] >= 230)
+                    dark = sum(c for c, rgb in colors if rgb[0] <= 45 and rgb[1] <= 45 and rgb[2] <= 45)
+                self.assertGreater(white, 80000, f"missing pure white Swiss-grid canvas: white={white}")
+                self.assertGreater(sage, 20000, f"missing pastel sage band: sage={sage}")
+                self.assertGreater(sky, 40000, f"missing pastel sky band: sky={sky}")
+                self.assertGreater(dark, 10000, f"missing charcoal bar: dark={dark}")
             finally:
                 qproc.terminate()
                 try:

@@ -1,4 +1,4 @@
-MEMORY { APP (rwx) : ORIGIN = 0, LENGTH = 0x10000 }
+MEMORY { APP (rwx) : ORIGIN = 0, LENGTH = 0x20000 }
 
 ENTRY(app_main)
 

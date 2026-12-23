@@ -212,23 +212,23 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
         loader = loader_path.read_bytes()
         at = loader.find(b"WP1L")
         self.assertGreaterEqual(at, 0, "WP1L API table missing from wp1-loader.bin")
-        fields = struct.unpack_from("<4sHHHH15I", loader, at)
+        fields = struct.unpack_from("<4sHHHH19I", loader, at)
         magic, abi_major, abi_minor, width, height, *fn_ptrs = fields
         self.assertEqual(magic, b"WP1L")
-        self.assertEqual((abi_major, abi_minor), (1, 1))
+        self.assertEqual((abi_major, abi_minor), (1, 2))
         self.assertEqual((width, height), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
         for fn_ptr in fn_ptrs:
             self.assertEqual(fn_ptr & 1, 1)
             self.assertLess(fn_ptr & ~1, len(loader))
 
         lpkg = package.parse(pkg_path.read_bytes())
-        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 1, 0))
+        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 2, 0))
         self.assertEqual(lpkg.image, loader)
         self.assertGreater(len(lpkg.relocs), 0)
 
         app_img = app_bin_path.read_bytes()
         apkg = package.parse(app_pkg_path.read_bytes())
-        self.assertEqual((apkg.kind, apkg.name, apkg.abi_minor, apkg.entry), (package.KIND_APP, "WP1 Hardware Lab", 1, 0))
+        self.assertEqual((apkg.kind, apkg.name, apkg.abi_minor, apkg.entry), (package.KIND_APP, "WP1 Hardware Lab", 2, 0))
         self.assertEqual(apkg.image, app_img)
         self.assertGreater(len(apkg.relocs), 0)
 

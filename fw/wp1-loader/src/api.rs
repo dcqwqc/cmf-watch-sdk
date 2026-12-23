@@ -8,13 +8,13 @@ pub type Obj = *mut c_void;
 
 pub const WP1_LOADER_MAGIC: [u8; 4] = *b"WP1L";
 pub const WP1_ABI_MAJOR: u16 = 1;
-pub const WP1_ABI_MINOR: u16 = 1;
+pub const WP1_ABI_MINOR: u16 = 2;
 
 pub const SCREEN_WIDTH: u16 = 410;
 pub const SCREEN_HEIGHT: u16 = 502;
 
 pub const WP1_APP_SLOTS: usize = 16;
-pub const WP1_APP_MAX_BYTES: u32 = 0x10000;
+pub const WP1_APP_MAX_BYTES: u32 = 0x20000;
 
 /// View & app lifecycle messages.
 pub const MSG_VIEW_LAYOUT: u8 = 3;
@@ -31,6 +31,9 @@ pub const VIEW_STACK_POP: u32 = 0x1011_0C7D;
 pub const LV_DISP_GET_SCR_ACT: u32 = 0x100B_BAC9;
 pub const LV_OBJ_CREATE: u32 = 0x100B_D6AD;
 pub const LV_OBJ_DEL: u32 = 0x1013_8D67;
+pub const LV_OBJ_INVALIDATE: u32 = 0x1013_7AD1;
+pub const LV_IMG_CREATE: u32 = 0x100C_CCF1;
+pub const LV_IMG_SET_SRC: u32 = 0x100C_CD09;
 pub const LV_OBJ_ADD_FLAG: u32 = 0x1013_6E77;
 pub const LV_OBJ_SET_POS: u32 = 0x1013_7787;
 pub const LV_OBJ_SET_SIZE: u32 = 0x1013_77FD;
@@ -142,4 +145,9 @@ pub struct Wp1Api {
     pub timer_create: extern "C" fn(extern "C" fn(Obj), u32, Obj) -> Obj,
     pub timer_del: extern "C" fn(Obj),
     pub timer_user_data: extern "C" fn(Obj) -> Obj,
+    // ABI 1.2: Direct per-pixel RGB565 canvas surface backed by ui_mem RES RAM (up to full 410x502)
+    pub canvas_create: extern "C" fn(Obj, i32, i32, u16, u16) -> Obj,
+    pub canvas_pixels: extern "C" fn(Obj) -> *mut u16,
+    pub canvas_flush: extern "C" fn(Obj),
+    pub canvas_destroy: extern "C" fn(Obj),
 }

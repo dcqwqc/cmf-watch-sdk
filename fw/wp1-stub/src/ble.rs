@@ -18,8 +18,8 @@ pub const CMD_OPEN: u16 = 0x90A4;
 const SLOT_LOADER: u8 = 0xFF;
 const SLOT_CLEAR_GUARDS: u8 = 0xFE;
 const MAX_CHUNK: usize = 240;
-/// Hard per-slot write ceiling (64 KiB) so malformed BLE transfers can never exhaust /NOR:/.
-const MAX_SLOT_BYTES: u32 = 0x10000;
+/// Hard per-slot write ceiling (128 KiB) so custom OS shells/apps fit while malformed BLE writes cannot exhaust /NOR:/.
+const MAX_SLOT_BYTES: u32 = 0x20000;
 
 macro_rules! stock {
     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {

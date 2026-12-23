@@ -75,13 +75,21 @@ pub struct Wp1Api {
     timer_create: extern "C" fn(extern "C" fn(Obj), u32, Obj) -> Obj,
     timer_del: extern "C" fn(Obj),
     timer_user_data: extern "C" fn(Obj) -> Obj,
+    canvas_create: extern "C" fn(Obj, i32, i32, u16, u16) -> Obj,
+    canvas_pixels: extern "C" fn(Obj) -> *mut u16,
+    canvas_flush: extern "C" fn(Obj),
+    canvas_destroy: extern "C" fn(Obj),
 }
+
+const CANVAS_W: usize = 362;
+const CANVAS_H: usize = 36;
 
 #[repr(C)]
 struct AppState {
     api: *const Wp1Api,
     sensor_label: Obj,
     bat_label: Obj,
+    canvas: Obj,
     timer: Obj,
     sensor_buf: [u8; 96],
     bat_buf: [u8; 48],
@@ -134,8 +142,24 @@ unsafe fn on_layout(api: &Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
     let bat_card = (api.panel_create)(bg, 24, 84, 362, 74, CARD_PLUM, 18);
     s.bat_label = (api.label_create)(bat_card, 16, 16, 330, 44, b"BAT ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_CENTER);
 
-    let sens_card = (api.panel_create)(bg, 24, 174, 362, 198, CARD_PLUM, 18);
-    s.sensor_label = (api.label_create)(sens_card, 16, 14, 330, 172, b"SENSORS ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_LEFT);
+    let sens_card = (api.panel_create)(bg, 24, 170, 362, 166, CARD_PLUM, 18);
+    s.sensor_label = (api.label_create)(sens_card, 16, 12, 330, 142, b"SENSORS ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_LEFT);
+
+    // Direct RGB565 per-pixel custom canvas bar (zero firmware addresses; ABI 1.2).
+    if api.abi_minor >= 2 {
+        let cv = (api.canvas_create)(bg, 24, 348, CANVAS_W as u16, CANVAS_H as u16);
+        s.canvas = cv;
+        let px = (api.canvas_pixels)(cv);
+        if !px.is_null() {
+            const EMERALD_565: u16 = 0x2F4C; // crisp custom pixel graphic green (#28E860)
+            for y in 0..CANVAS_H {
+                for x in 0..CANVAS_W {
+                    unsafe { *px.add(y * CANVAS_W + x) = EMERALD_565 };
+                }
+            }
+            (api.canvas_flush)(cv);
+        }
+    }
 
     (api.button_create)(
         bg,
@@ -166,6 +190,10 @@ unsafe fn on_delete(api: &Wp1Api, app_ctx: *mut *mut c_void) {
     if !s.timer.is_null() {
         (api.timer_del)(s.timer);
         s.timer = null_mut();
+    }
+    if api.abi_minor >= 2 && !s.canvas.is_null() {
+        (api.canvas_destroy)(s.canvas);
+        s.canvas = null_mut();
     }
     (api.set_hr_enabled)(0);
     (api.free)(st as *mut u8);

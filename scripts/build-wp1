@@ -57,7 +57,7 @@ pack_one(
     name="wp1-loader",
     kind=package.KIND_LOADER,
     model="wp1",
-    abi_minor=1,
+    abi_minor=2,
 )
 pack_one(
     "fw/target/thumbv7em-none-eabi/release/wp1-sample-app",
@@ -66,7 +66,7 @@ pack_one(
     name="WP1 Hardware Lab",
     kind=package.KIND_APP,
     model="wp2",
-    abi_minor=1,
+    abi_minor=2,
 )
 
 # Finalize Stage 6 standalone blank-canvas ACTH checksums.

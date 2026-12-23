@@ -272,6 +272,99 @@ extern "C" fn api_timer_user_data(timer: Obj) -> Obj {
     unsafe { *(timer as *const Obj).add(3) }
 }
 
+/// LVGL 8 `lv_img_dsc_t` (verified from `lv_img_set_src` `0x100CCD08`):
+/// `header = cf(5b) | (w(11b) << 10) | (h(11b) << 21)`, `cf = 4` (`LV_IMG_CF_TRUE_COLOR` RGB565).
+#[repr(C)]
+struct LvImgDsc {
+    header: u32,
+    data_size: u32,
+    data: *const u8,
+}
+
+#[repr(C)]
+struct CanvasHandle {
+    img_obj: Obj,
+    pixels: *mut u16,
+    dsc: LvImgDsc,
+}
+
+extern "C" fn api_canvas_create(parent: Obj, x: i32, y: i32, w: u16, h: u16) -> Obj {
+    if parent.is_null() || w == 0 || h == 0 || w > api::SCREEN_WIDTH || h > api::SCREEN_HEIGHT {
+        return null_mut();
+    }
+    let byte_len = (w as u32) * (h as u32) * 2;
+    let pixels = res_alloc(byte_len);
+    if pixels.is_null() {
+        return null_mut();
+    }
+    unsafe { write_bytes(pixels, 0, byte_len as usize) };
+
+    let handle_raw = api_alloc(size_of::<CanvasHandle>() as u32);
+    if handle_raw.is_null() {
+        unsafe { res_free(pixels) };
+        return null_mut();
+    }
+    let img = stock!(api::LV_IMG_CREATE, fn(Obj) -> Obj)(parent);
+    if img.is_null() {
+        api_free(handle_raw);
+        unsafe { res_free(pixels) };
+        return null_mut();
+    }
+    let ch = handle_raw as *mut CanvasHandle;
+    unsafe {
+        (*ch).img_obj = img;
+        (*ch).pixels = pixels as *mut u16;
+        (*ch).dsc = LvImgDsc {
+            header: 4u32 | ((w as u32) << 10) | ((h as u32) << 21),
+            data_size: byte_len,
+            data: pixels as *const u8,
+        };
+        stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, x, y);
+        stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
+            img,
+            &(*ch).dsc as *const LvImgDsc as *const c_void,
+        );
+    }
+    ch as Obj
+}
+
+extern "C" fn api_canvas_pixels(canvas: Obj) -> *mut u16 {
+    if canvas.is_null() {
+        return null_mut();
+    }
+    unsafe { (*(canvas as *const CanvasHandle)).pixels }
+}
+
+extern "C" fn api_canvas_flush(canvas: Obj) {
+    if canvas.is_null() {
+        return;
+    }
+    let img = unsafe { (*(canvas as *const CanvasHandle)).img_obj };
+    if !img.is_null() {
+        stock!(api::LV_OBJ_INVALIDATE, fn(Obj) -> ())(img);
+    }
+}
+
+extern "C" fn api_canvas_destroy(canvas: Obj) {
+    if canvas.is_null() {
+        return;
+    }
+    let ch = canvas as *mut CanvasHandle;
+    unsafe {
+        let img = (*ch).img_obj;
+        if !img.is_null() {
+            stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(img);
+            (*ch).img_obj = null_mut();
+        }
+        let px = (*ch).pixels as *mut u8;
+        if !px.is_null() {
+            res_free(px);
+            (*ch).pixels = null_mut();
+        }
+    }
+    api_free(canvas as *mut u8);
+}
+
 #[used]
 #[unsafe(link_section = ".api")]
 pub static API_TABLE: Wp1Api = Wp1Api {
@@ -295,6 +388,10 @@ pub static API_TABLE: Wp1Api = Wp1Api {
     timer_create: api_timer_create,
     timer_del: api_timer_del,
     timer_user_data: api_timer_user_data,
+    canvas_create: api_canvas_create,
+    canvas_pixels: api_canvas_pixels,
+    canvas_flush: api_canvas_flush,
+    canvas_destroy: api_canvas_destroy,
 };
 
 // --- Relocatable entry point (offset 0) ---
