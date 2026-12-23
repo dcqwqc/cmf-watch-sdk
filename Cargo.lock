@@ -29,12 +29,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "wp1-blank-os"
+version = "0.1.0"
+
+[[package]]
 name = "wp1-loader"
+version = "0.1.0"
+dependencies = [
+ "wp2-core",
+]
+
+[[package]]
+name = "wp1-sample-app"
 version = "0.1.0"
 
 [[package]]
 name = "wp1-stub"
 version = "0.1.0"
+dependencies = [
+ "wp2-core",
+]
 
 [[package]]
 name = "wp2-core"

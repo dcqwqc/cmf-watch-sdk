@@ -1,0 +1,6 @@
+if BOARD_ATS3085C_WP1
+
+config BOARD
+	default "ats3085c_wp1"
+
+endif # BOARD_ATS3085C_WP1

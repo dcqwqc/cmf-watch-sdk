@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[dependencies]
+wp2-core = { path = "../wp2-core" }
+
 [[bin]]
 name = "wp1-stub"
 test = false

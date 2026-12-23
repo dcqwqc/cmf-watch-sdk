@@ -40,17 +40,24 @@ The watch drives a **410x502** rectangular AMOLED (`0x019A` x `0x01F6`) via Acti
 | `lv_obj_add_event_cb` | `0x100BBD91` | high | String xref `0x100BBDE4` + called in `calc_view` (`0x1007FEC8`) |
 | `lv_event_get_indev` | `0x100BBDE9` | high | String xref `0x100BBE14` |
 | `lv_obj_create` | `0x100BD6AD` | high | Called right after `lv_disp_get_scr_act` in `calc_view` (`0x1007FE92`) |
+| `lv_obj_del` | `0x10138D67` | high | Called in `calc_view` delete (`0x10080022`) |
+| `lv_obj_set_pos` | `0x10137787` | high | Calls `set_x` (`0x10137726`) + `set_y` (`0x10137756`) |
 | `lv_obj_set_size` | `0x101377FD` | high | Called with `(obj, 410, 502)` in `calc_view` (`0x1007FEA6`, `0x1007FEDC`) |
 | `lv_obj_align` | `0x10137855` | high | Called with `(obj, 9 /* CENTER */, 0, 0)` in `calc_view` (`0x1007FEB2`) |
+| `lv_obj_add_style` | `0x100BF175` | high | `(obj, &style, selector)` called in `heart_note_view` (`0x1007178E`) |
+| `lv_label_create` | `0x100CD531` | high | Called in `heart_note_view` (`0x10071784`) |
 | `lv_label_set_text` | `0x100CDCBD` | high | String xref `0x100CDD38` |
 | `lv_label_set_text_fmt` | `0x100CDD3F` | high | String xref `0x100CDD90` |
 | `lv_label_set_text_static` | `0x100CDD99` | high | String xref `0x100CDDD0` |
+| `lv_timer_create` | `0x100CAC89` | high | `(cb, period_ms, user_data)`; `user_data` stored at `timer + 0x0C` |
 | `lv_timer_del` | `0x100CACC9` | high | String xref `0x100CACF0` |
-| `lv_style_init` | `0x1013CAEB` | high | Called in `calc_view` (`0x1007FE5C`) |
-| `lv_style_set_text_color` | `0x1013CBD1` | high | Called in `calc_view` (`0x1007FE70`) |
+| `lv_style_init` / `lv_style_reset` | `0x1013CAEB` / `0x100CA955` | high | `lv_style_t` is 8 bytes; verified in `calc_view` (`0x1007FE5C` / `0x1008002A`) |
+| `lv_style_set_bg_color` / `bg_opa` | `0x1013CBB7` / `0x1013CBC9` | high | `(style, rgb565)` / `(style, opa)` (`prop 0x20` / `0x21`) |
+| `lv_style_set_text_color` | `0x1013CBD1` | high | Called in `calc_view` (`0x1007FE70`), RGB565 `u16` |
 | `lv_style_set_text_opa` | `0x1013CBE5` | high | Called in `calc_view` (`0x1007FE78`) |
 | `lv_style_set_text_font` | `0x1013CBEF` | high | Called in `calc_view` (`0x1007FE66`) |
 | `lv_style_set_text_align` | `0x1013CC03` | high | Called in `calc_view` (`0x1007FE80`) |
+| `lvgl_bitmap_font_open` / `close` | `0x1011BB51` / `0x1011BC61` | high | `lv_font_t` is 28 bytes (`0x1C`); `/NOR:A/font32.font` string at `0x1015B604` |
 | `app_mem_malloc` / `app_mem_free` | `0x1013DE53` / `0x1013DE57` | high | Called in `calc_view` (`0x1007FE1E` / `0x1007FE44`) |
 | `uimem` dump command / helper | `0x1012EA01` / `0x1010E90D` | high | Shell struct `0x10153064` (`0-FB, 1-LVGL, 2-RES`) |
 
@@ -59,18 +66,26 @@ The watch drives a **410x502** rectangular AMOLED (`0x019A` x `0x01F6`) via Acti
 ## 3. View Manager, App List & Entry Hooks
 
 Stock views live in a 110-entry table at **`0x10037198..0x10037BE8`** (24 bytes/record: `{name, proc, presenter, reserved, u16 id, u16 order, u16 w, u16 h}`).
-Table boundary literal references: start `0x100CFAB4`, `0x10114EFC`; end `0x100D86E8`, `0x10114F00`.
+
+- **Patchable `ui_view_create` boundary literals:** start **`0x10114EFC`** (`ldr r4, [pc, #0x224]` at `0x10114CD6`), end **`0x10114F00`** (`ldr r2, [pc, #0x224]` at `0x10114CD8`).
+- **Untouched neighboring literals (DO NOT PATCH):** `0x100CFAB4` (`0x10037198`, service-entry table end loaded at `0x100CF96C`) and `0x100D86E8` (`0x10037BE8`, init-pointer table start loaded at `0x100D86C8`).
 
 | View / Function | Record / Entry VA | View ID | Notes |
 |---|---|---|---|
-| `view_get_data` | `0x10114269` | — | First call in `calc_view` and `applist_view` |
+| `view_get_data` | `0x10114269` | — | Returns `*mut ViewData`: `+0x00 = lv_disp_t*`, `+0x0C = user_data` |
+| `ui_view_layout` | `0x10148227` | — | Posts `MSG_VIEW_LAYOUT = 3`; called inside `MSG_VIEW_PRELOAD = 2` (verified in `clocksel_subview` `0x10080390`) |
+| `ui_view_paint` | `0x1014824D` | — | Posts `MSG_VIEW_PAINT = 5` |
+| `view_stack_push_view` (`OPEN_VIEW`) | `0x1014884B` | — | `fn(view_id: u16, presenter: *const c_void) -> i32` |
+| `view_stack_jump_view` | `0x10148895` | — | `fn(view_id: u16, presenter: *const c_void) -> i32` |
+| `view_stack_pop` (`POP_VIEW`) | `0x10110C7D` | — | Pops top view (stack `0x180D60B8`, depth `+0xA0`, mutex `0x1800E598`) |
+| `os_mutex_lock` / `CURRENT_THREAD` | `0x10131515` / `0x180D7178` | — | Verified from `k_mutex_lock` (`0x10122384`) for safe GDB thread-context calls |
 | `ota_view` | `0x100371B0` / `0x10046679` | `0x000F` | Must remain untouched for BLE OTA recovery |
 | `clock` | `0x100371F8` / `0x10049AE5` | `0x0010` | Stock watch face view |
 | `applist_view` | `0x10037498` / `0x10054A71` | `0x0012` | Primary target for injecting Custom Apps entry |
 | `heart_view` | `0x100378A0` / `0x10071D7D` | `0x0014` | Calls property `0x0C` (`0x10086069`) for live HR struct |
 | `watch_setlist` | `0x100373C0` / `0x1004FCAD` | `0x0031` | Stock Settings list |
 | `calc_view` | `0x10037B40` / `0x1007FDBD` | `0x0094` | Confirmed 410x502 legacy callback (`msg` 3=layout, 4=delete, 5=paint) |
-| Custom Apps view (planned) | Appended in stub | `0x00F0` | Unused view ID (`240`), lazy-entry only (never runs at boot) |
+| `wp1_app_view` (registered by `add_stub_wp1`) | Appended in relocated table | `0x00F0` | Unused view ID (`240`), lazy-entry only; `MSG_VIEW_KEY = 0x81` exits on `KEY_POWER` `0x04000001` |
 
 ---
 
@@ -113,7 +128,36 @@ WP1 has a **single physical side button** (`onoffkey`, no rotary crown) and capa
 
 ---
 
-## 7. Other Core Peripherals (For Subsequent Loader Milestones)
+## 7. Memory Allocators, `/NOR:/` FAT12 FS & App List Hook
+
+| Symbol / Table | Address (Thumb) | Confidence | Notes |
+|---|---|---|---|
+| `ui_mem` table (`FB`, `GUI`, `RES`) | `0x10157290` | high | 3 × `0x1C`-byte records (`0=FB`, `1=GUI`, `2=RES`) |
+| `ui_mem` `RES` alloc / free | `0x1010EBD5` / `0x1010EC01` | high | Mutex `0x1800E5D4`, executable RAM pool `0x180F4800` (`0x2FC290` B / ~3.0 MiB); backed by `sys_heap_alloc` (`0x1012CEF2`), safely returns `NULL` on OOM |
+| `fs_open` / `fs_close` | `0x100A5F15` / `0x100A60AD` | high | Zephyr `struct fs_file_t` (`0x2C` B); flags `READ=1`, `WRITE=2`, `CREATE=0x10` |
+| `fs_read` / `fs_write` / `fs_seek` / `fs_sync` | `0x100A60F9` / `0x100A6145` / `0x100A6191` / `0x100A622B` | high | Operates on writable 4 MiB `/NOR:/` FAT12 `udisk` partition (synthetic NOR `0x01200000`) |
+| `fs_unlink` / `fs_stat` | `0x100A65C5` / `0x100A667D` | high | Used by Crash Guard (`/NOR:/WP1BOOT.FLG`) |
+| `applist_view` (`0x0012`) layout | `0x10054A71` | high | `root` at `[applist_data+0]`, `scroll_cont` at `[applist_data+4]` (20-child scroll handler at `0x10054855`), pre-initialized text style at `applist_data+0x4F4`. Attaching UI to `root` avoids touching `scroll_cont`. |
+| `lv_obj_add_flag` / `lv_obj_set_local_style_prop` | `0x10136E77` / `0x100BF515` | high | Used for clickable pills (`LV_OBJ_FLAG_CLICKABLE = 0x2`, `LV_EVENT_CLICKED = 7`) |
+| `motor_vibrate` | `0x100A012D` | high | `fn(dev=0x10149F20, strength: 0..255, pattern: u32) -> i32` (PWM ch 4) |
+
+## 8. BLE Command Dispatcher, Battery Power Manager & 32 kHz Mic Recorder
+
+| Subsystem / Symbol | Address (Thumb) | Confidence | Notes |
+|---|---|---|---|
+| `wewear_read` thread | `0x10088BDD` | high | Reads 11-byte (`0x0B`) big-endian frame header from BLE stream (`*(u32*)(*0x18027EF4 + 0x18)`), checks `head_id == 0xF5`, dispatches to `0x1008D1AD` |
+| `wewear_ble_dispatcher` | `0x1008D1AD` | high | Frame ptr in `r5`; response frame buffer at `0x180D9859`, payload buffer at `0x180D9864` (`+0x0B`); matches `c1 == 0xFFFF` and known `c2` opcodes |
+| **BLE unknown-cmd hook (`bl` site)** | **`0x1008D268`** | high | Default branch calls `wewear_ble_read_payload` (`0x10088ED9`) with `(0x180D9864, payload_len)` — exact WP1 counterpart of WP2's `BLE_CALL` (`0x100D34F0`) |
+| `wewear_ble_read_payload` | `0x10088ED9` | high | `fn(buf: *mut u8, len: u32) -> i32` (loops on `0x100D1598` stream read; `0` = ok) |
+| `wewear_ble_send_data` | `0x10088F29` | high | `fn(buf: *const u8, len: u32) -> i32` (writes to BLE stream `0x100D16E0`, logs `wewear_ble_send_data len= %d`) |
+| `power_manager_get_charge_status` | `0x1013E5DD` | high | `fn() -> i32` (`movs r0, #0; b.w 0x100D5544`; `3` = charging; called by `prop 0x0A` `0x10085D51`) |
+| `power_manager_get_battery_vol` | `0x1013E5E3` | high | `fn() -> i32` (`movs r0, #2; b.w 0x100D5544`; returns microvolts, `/ 1000` = mV) |
+| `power_manager_get_battery_capacity` | `0x1013E5D7` | high | `fn() -> i32` (`movs r0, #3; b.w 0x100D5544`; returns `0..100` %) |
+| `power_manager_get_battery_temp` | `0x1013E5E9` | high | `fn() -> i32` (`movs r0, #4; b.w 0x100D5544`) |
+| `pcm_recorder_start` | `0x100DEB69` | high | Opens `/NOR:/record.pcm` (`0x1017F58E`) via `fs_open` (`0x100A5F15`) and records 32 kHz 16-bit mono PCM via `ADC_0` / `audio_in` |
+| `audio_record_create` | `0x100DE250` (xref) | medium | Logs `channel_id`, `channel_mode`, `input_sr`, `output_sr`, `volume`, `audio_handle`, `audio_stream` |
+
+## 9. Other Core Peripherals (For Subsequent Loader Milestones)
 
 | Device | `struct device` VA | Init VA | API VA | Notes |
 |---|---|---|---|---|

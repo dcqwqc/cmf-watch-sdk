@@ -1,21 +1,113 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
-
 mkdir -p "$ROOT/target/wp1"
-(
-  cd "$ROOT/fw"
-  cargo build --release -p wp1-stub -p wp1-loader
+
+(cd "$ROOT/fw" && cargo build --release -p wp1-stub -p wp1-loader -p wp1-sample-app -p wp1-blank-os)
+
+OBJCOPY="$(command -v llvm-objcopy || command -v arm-none-eabi-objcopy || true)"
+if [ -z "$OBJCOPY" ]; then
+  echo "Missing llvm-objcopy or arm-none-eabi-objcopy" >&2
+  exit 1
+fi
+
+STUB_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-stub"
+LOADER_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-loader"
+APP_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-sample-app"
+BLANK_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-blank-os"
+
+"$OBJCOPY" -O binary "$STUB_ELF" "$ROOT/target/wp1/wp1-stub.bin"
+"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$LOADER_ELF" "$ROOT/target/wp1/wp1-loader.bin"
+"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$APP_ELF" "$ROOT/target/wp1/wp1-sample-app.bin"
+"$OBJCOPY" -O binary "$BLANK_ELF" "$ROOT/target/wp1/app-wp1-blank-os.bin"
+
+(cd "$ROOT" && uv run --locked python - <<'PY'
+import os
+from pathlib import Path
+from wp2apps import firmware, package, wp1
+
+root = Path.cwd()
+
+def pack_one(elf_rel: str, bin_rel: str, out_rel: str, *, name: str, kind: int, model: str, abi_minor: int):
+    elf = (root / elf_rel).read_bytes()
+    image = (root / bin_rel).read_bytes()
+    entry = package.check_elf(image, elf)
+    relocs = package.relocations(elf)
+    pkg = package.pack(
+        image,
+        name=name,
+        version=1,
+        entry=entry,
+        kind=kind,
+        relocs=relocs,
+        abi_minor=abi_minor,
+        model=model,
+    )
+    parsed = package.parse(pkg)
+    assert parsed.kind == kind and parsed.model == model
+    out = root / out_rel
+    out.write_bytes(pkg)
+    print(f"Packed {out} ({len(pkg)}B, image={len(image)}B, relocs={len(relocs)}, entry={entry:#x}, model={parsed.model})")
+
+pack_one(
+    "fw/target/thumbv7em-none-eabi/release/wp1-loader",
+    "target/wp1/wp1-loader.bin",
+    "target/wp1/wp1-loader.wp2app",
+    name="wp1-loader",
+    kind=package.KIND_LOADER,
+    model="wp1",
+    abi_minor=1,
+)
+pack_one(
+    "fw/target/thumbv7em-none-eabi/release/wp1-sample-app",
+    "target/wp1/wp1-sample-app.bin",
+    "target/wp1/wp1-sample-app.wp2app",
+    name="WP1 Hardware Lab",
+    kind=package.KIND_APP,
+    model="wp2",
+    abi_minor=1,
 )
 
-llvm-objcopy -O binary \
-  "$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-stub" \
-  "$ROOT/target/wp1/wp1-stub.bin"
-llvm-objcopy -O binary \
-  "$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-loader" \
-  "$ROOT/target/wp1/wp1-loader.bin"
+# Finalize Stage 6 standalone blank-canvas ACTH checksums.
+blank_path = root / "target/wp1/app-wp1-blank-os.bin"
+blank = bytearray(blank_path.read_bytes())
+if len(blank) % 4:
+    blank += bytes(4 - (len(blank) % 4))
+firmware.fix_acth(blank)
+firmware.check_acth(blank, max_len=firmware.WP1_NOR_APP_SIZE)
+blank_path.write_bytes(blank)
+print(f"Finalized {blank_path.name} ({len(blank)}B, zero-OEM ACTH)")
+
+# If local verified stock 11.0.0.57 OTA is present, build & anti-brick audit fw-wp1.bin + revert AOTA.
+stock_ota_path = Path(os.environ.get("CMF_WP1_STOCK_OTA", root.parent / "firmware/D395-11.0.0.57-stock-OTA.bin"))
+if stock_ota_path.is_file():
+    stock_ota = stock_ota_path.read_bytes()
+    stock_app = wp1.extract_app_wp1(stock_ota)
+    stub = (root / "target/wp1/wp1-stub.bin").read_bytes()
+    patched_app = firmware.patch_wp1(stock_app, stub)
+    app_out = root / "target/wp1/app-wp1.bin"
+    app_out.write_bytes(patched_app)
+
+    ver_code = int(os.environ.get("WP1_VERSION_CODE", "0x10001"), 0)
+    fw_ota = wp1.build_aota_wp1(stock_ota, patched_app, version_code=ver_code)
+    audit = wp1.audit_aota_wp1(fw_ota, stock_ota)
+    fw_out = root / "target/wp1/fw-wp1.bin"
+    fw_out.write_bytes(fw_ota)
+
+    revert_ota = wp1.build_stock_revert_aota_wp1(stock_ota, version_code=0x100FF)
+    revert_audit = wp1.audit_aota_wp1(revert_ota, stock_ota)
+    revert_out = root / "target/wp1/fw-wp1-revert-stock.bin"
+    revert_out.write_bytes(revert_ota)
+
+    print(
+        f"Audited {fw_out.name} ({audit['total_bytes']}B, ver={audit['version_code']}, "
+        f"changed_stock_bytes={audit['changed_stock_bytes']}, safe={audit['safe_audit_passed']}) & "
+        f"{revert_out.name} ({revert_audit['total_bytes']}B, ver={revert_audit['version_code']}, "
+        f"mode={revert_audit['mode']})"
+    )
+PY
+)
 
 echo "Built WP1 binaries:"
-ls -lh "$ROOT/target/wp1/wp1-stub.bin" "$ROOT/target/wp1/wp1-loader.bin"
+ls -lh "$ROOT/target/wp1/"

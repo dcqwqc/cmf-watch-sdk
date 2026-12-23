@@ -1,0 +1,11 @@
+[package]
+name = "wp1-sample-app"
+description = "Standalone relocatable Rust sample app for CMF Watch Pro 1 (consumes Wp1Api with zero stock addresses)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "wp1-sample-app"
+test = false
+bench = false

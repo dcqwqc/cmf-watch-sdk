@@ -1,13 +1,33 @@
-"""Headless QEMU + live GDB end-to-end verification for Watch Pro 1 (D395 / 11.0.0.57) wp1-stub.
+"""Headless QEMU E2E tests for Watch Pro 1 (D395 / 11.0.0.57) Stage 4:
+multi-app /NOR:/ launcher, standalone zero-firmware-address Rust app, Crash Guard, and BLE channel.
 
-Strictly offline: boots the patched app.bin in the local wp1-startup-probe QEMU emulator,
-verifies 410x502 rendering with zero fatal logs, and attaches GDB to inspect the live WP1S
-stub header and view name mapped at 0x1019B880. Never touches physical hardware.
+Strictly offline — never touches physical hardware:
+  Test 1 (test_applist_launcher_sample_app_motor_and_exit) — ZERO GDB:
+    1. Stages /NOR:/WP1LOAD.BIN (ABI 1.1) and /NOR:/WP1A00.BIN (WP1 Hardware Lab standalone Rust app).
+    2. Boots patched 11.0.0.57 -> presses side button -> opens applist_view (18) -> taps "WP1 APPS".
+    3. Verifies cyan "WP1 LOADER RAM" launcher renders battery % + installed "WP1 Hardware Lab" row.
+    4. Taps row 0 -> launcher relocates /NOR:/WP1A00.BIN into RES RAM with app Crash Guard and runs it.
+    5. Visually verifies indigo/plum/gold/pink "WP1 APP: LAB" screen + VC9202 HR activation (set hr_flag:1).
+    6. Taps pink "APP BUZZ" button -> confirms new non-zero motor PWM pulse in motor.log.
+    7. Presses side button -> cleanly exits app back to cyan launcher (set hr_flag:0).
+    8. Presses side button again -> cleanly exits launcher back to stock watch face (view 240 deleted).
+
+  Test 2 (test_crash_guard_blocks_ram_loader_and_recovers) — ZERO GDB:
+    1. Stages stale /NOR:/WP1BOOT.FLG alongside valid /NOR:/WP1LOAD.BIN.
+    2. Side button -> tap "WP1 APPS" -> Crash Guard blocks RAM exec, shows red "CRASH GUARD SAFE",
+       clears flag, and exits cleanly on side button.
+
+  Test 3 (test_ble_channel_info_push_motor_and_delete) — Live QEMU + GDB:
+    1. Verifies patched bl at 0x1008D268 (WP1_BLE_CALL) and WP1S v3 header in live memory.
+    2. Exercises wp1_ble_handle in thread context:
+       - CMD_INFO (0x90A0) returns 32-byte "WP1B" telemetry (ABI 1.1, battery %/mV, loader=1, mask=0x0001).
+       - CMD_PUSH (0x90A1) writes /NOR:/WP1A01.BIN -> CMD_INFO mask becomes 0x0003.
+       - CMD_DELETE (0x90A2) unlinks slot 1 -> CMD_INFO mask returns to 0x0001.
+       - CMD_MOTOR (0x90A3) pulses vibration motor in motor.log.
 """
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import shutil
@@ -20,7 +40,7 @@ import unittest
 
 from PIL import Image
 
-from wp2apps import firmware as fw
+from wp2apps import firmware as fw, wp1
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_UTILS = ROOT.parent / "cmf-watch-utils"
@@ -28,6 +48,21 @@ DEFAULT_QEMU = ROOT.parent / "emulator-runtime/linux-x64/cmf-emulator-linux-x64/
 DEFAULT_ROM = ROOT.parent / "emulator-runtime/wp1-rom/cmf-emulator-wp1-rom/probe-rom.bin"
 DEFAULT_FIXTURE = ROOT.parent / "work/wp1-fixture"
 DEFAULT_STUB = ROOT / "target/wp1/wp1-stub.bin"
+DEFAULT_LOADER_PKG = ROOT / "target/wp1/wp1-loader.wp2app"
+DEFAULT_APP_PKG = ROOT / "target/wp1/wp1-sample-app.wp2app"
+DEFAULT_FW_OTA = ROOT / "target/wp1/fw-wp1.bin"
+ARTIFACT_DIR = ROOT / "runs/wp1-e2e"
+
+WP1_UDISK_OFFSET = 0x01200000
+WP1_UDISK_SIZE = 0x00400000
+WP1_OS_MUTEX_LOCK = 0x10131514
+
+WP1_PREVIEW_PATCHES = (
+    (0x49196, bytes.fromhex("45d1"), bytes.fromhex("45e0")),
+    (0x491D0, bytes.fromhex("2dd1"), bytes.fromhex("2de0")),
+    (0x4B90A, bytes.fromhex("13b1"), bytes.fromhex("00bf")),
+    (0x78002, bytes.fromhex("3fb9"), bytes.fromhex("07e0")),
+)
 
 
 def _free_tcp_port() -> int:
@@ -40,6 +75,119 @@ def _gdb_binary() -> str | None:
     return shutil.which("gdb-multiarch") or shutil.which("gdb")
 
 
+def _apply_preview_bypass(patched_app: bytes) -> bytes:
+    buf = bytearray(patched_app)
+    for off, expected, replacement in WP1_PREVIEW_PATCHES:
+        if buf[off:off + len(expected)] != expected:
+            raise ValueError(f"unexpected preview byte at {off:#x}")
+        buf[off:off + len(expected)] = replacement
+    fw.fix_acth(buf)
+    fw.check_acth(buf, max_len=fw.WP1_NOR_APP_SIZE)
+    return bytes(buf)
+
+
+def _stage_wp1_nor(base_nor: bytes, app: bytes, udisk_files: dict[str, bytes] | None = None) -> bytes:
+    nor = bytearray(base_nor)
+    nor[0x10000:0x10000 + fw.WP1_NOR_APP_SIZE] = app + b"\xff" * (fw.WP1_NOR_APP_SIZE - len(app))
+    if udisk_files:
+        with tempfile.TemporaryDirectory(prefix="wp1-udisk-") as td:
+            tmp = Path(td)
+            img = tmp / "udisk.img"
+            img.write_bytes(nor[WP1_UDISK_OFFSET:WP1_UDISK_OFFSET + WP1_UDISK_SIZE])
+            for fat_name, content in udisk_files.items():
+                src = tmp / fat_name
+                src.write_bytes(content)
+                subprocess.run(
+                    ["mcopy", "-o", "-i", str(img), str(src), f"::/{fat_name}"],
+                    check=True,
+                    capture_output=True,
+                )
+            updated = img.read_bytes()
+            assert len(updated) == WP1_UDISK_SIZE
+            nor[WP1_UDISK_OFFSET:WP1_UDISK_OFFSET + WP1_UDISK_SIZE] = updated
+    return bytes(nor)
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def _wait_for(predicate, timeout: float = 20.0, step: float = 0.2) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(step)
+    return False
+
+
+def _send_button(input_txt: Path, hold: float = 0.25) -> None:
+    with input_txt.open("a", encoding="utf-8") as f:
+        f.write("button 1\n")
+        f.flush()
+    time.sleep(hold)
+    with input_txt.open("a", encoding="utf-8") as f:
+        f.write("button 0\n")
+        f.flush()
+
+
+def _send_tap(input_txt: Path, x: int, y: int, hold: float = 0.2) -> None:
+    with input_txt.open("a", encoding="utf-8") as f:
+        f.write(f"touch {x} {y} 1\n")
+        f.flush()
+    time.sleep(hold)
+    with input_txt.open("a", encoding="utf-8") as f:
+        f.write(f"touch {x} {y} 0\n")
+        f.flush()
+
+
+def _color_close(rgb: tuple[int, int, int], target: tuple[int, int, int], tol: int = 8) -> bool:
+    return all(abs(a - b) <= tol for a, b in zip(rgb, target))
+
+
+def _frame_stats(ppm_path: Path) -> dict[str, int]:
+    """Classify pixels on the 410x502 panel accounting for stock brightness scaling (level 2 ≈ 175/255)."""
+    with Image.open(ppm_path) as im:
+        im = im.convert("RGB")
+        w, h = im.size
+        colors = im.getcolors(maxcolors=250000) or []
+        deep_bg = sum(c for c, rgb in colors if _color_close(rgb, (5, 11, 16), 6))
+        slate = sum(c for c, rgb in colors if _color_close(rgb, (11, 16, 22), 6))
+        card = sum(c for c, rgb in colors if _color_close(rgb, (16, 27, 39), 6))
+        cyan = sum(c for c, rgb in colors if rgb[1] >= 110 and rgb[2] >= 120 and rgb[2] - rgb[0] >= 60)
+        amber = sum(c for c, rgb in colors if rgb[0] >= 130 and 60 <= rgb[1] <= 145 and rgb[2] <= 30)
+        red = sum(c for c, rgb in colors if rgb[0] >= 100 and rgb[0] - rgb[1] >= 55 and rgb[0] - rgb[2] >= 55)
+        white = sum(c for c, rgb in colors if rgb[0] >= 140 and rgb[1] >= 140 and rgb[2] >= 140 and abs(rgb[0] - rgb[2]) <= 12)
+        # Standalone app palette: indigo #100830 -> ~(11,5,33), plum #201858 -> ~(22,16,60),
+        # gold #FFD400 -> ~(175,145,0), pink #E030C0 -> ~(154,33,132).
+        indigo = sum(c for c, rgb in colors if 22 <= rgb[2] <= 45 and rgb[2] > rgb[0] + 10 and rgb[1] <= 15)
+        plum = sum(c for c, rgb in colors if 46 <= rgb[2] <= 75 and rgb[2] > rgb[0] + 20 and rgb[1] <= 28)
+        gold = sum(c for c, rgb in colors if rgb[0] >= 130 and rgb[1] >= 105 and rgb[2] <= 25)
+        pink = sum(c for c, rgb in colors if rgb[0] >= 115 and rgb[2] >= 95 and rgb[1] <= 55)
+    return {
+        "w": w,
+        "h": h,
+        "deep_bg": deep_bg,
+        "slate": slate,
+        "card": card,
+        "cyan": cyan,
+        "amber": amber,
+        "red": red,
+        "white": white,
+        "indigo": indigo,
+        "plum": plum,
+        "gold": gold,
+        "pink": pink,
+    }
+
+
+def _pixel_diff_count(p1: Path, p2: Path) -> int:
+    with Image.open(p1) as a, Image.open(p2) as b:
+        ba = a.convert("RGB").tobytes()
+        bb = b.convert("RGB").tobytes()
+    return sum(1 for i in range(0, min(len(ba), len(bb)), 3) if ba[i:i + 3] != bb[i:i + 3])
+
+
 class Wp1StubE2eTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -48,6 +196,9 @@ class Wp1StubE2eTest(unittest.TestCase):
         cls.rom = Path(os.environ.get("CMF_WP1_ROM", DEFAULT_ROM))
         cls.fixture = Path(os.environ.get("CMF_WP1_FIXTURE", DEFAULT_FIXTURE))
         cls.stub_bin = Path(os.environ.get("CMF_WP1_STUB_BIN", DEFAULT_STUB))
+        cls.loader_pkg = Path(os.environ.get("CMF_WP1_LOADER_PKG", DEFAULT_LOADER_PKG))
+        cls.app_pkg = Path(os.environ.get("CMF_WP1_APP_PKG", DEFAULT_APP_PKG))
+        cls.mcopy = shutil.which("mcopy")
         cls.gdb = _gdb_binary()
         missing = [
             name
@@ -57,103 +208,435 @@ class Wp1StubE2eTest(unittest.TestCase):
                 ("wp1 rom", cls.rom),
                 ("wp1 fixture", cls.fixture / "app.bin"),
                 ("wp1-stub.bin", cls.stub_bin),
+                ("wp1-loader.wp2app", cls.loader_pkg),
+                ("wp1-sample-app.wp2app", cls.app_pkg),
             )
             if not p.exists()
         ]
+        if not cls.mcopy:
+            missing.append("mcopy (mtools)")
         if missing:
             raise unittest.SkipTest(f"WP1 E2E prerequisites missing: {', '.join(missing)}")
 
-    def _build_patched_app(self, tmp: Path) -> tuple[Path, bytes, bytes]:
-        stock = (self.fixture / "app.bin").read_bytes()
-        stub = self.stub_bin.read_bytes()
-        patched = fw.patch_wp1(stock, stub)
-        out = tmp / "app-wp1-stub.bin"
-        out.write_bytes(patched)
-        return out, stub, patched
+    def _start_qemu(
+        self,
+        tmp: Path,
+        udisk_files: dict[str, bytes],
+        tag: str,
+        *,
+        gdb_port: int | None = None,
+        patched_app: bytes | None = None,
+    ):
+        if patched_app is None:
+            stock = (self.fixture / "app.bin").read_bytes()
+            stub = self.stub_bin.read_bytes()
+            patched_app = fw.patch_wp1(stock, stub)
+        patched_preview = _apply_preview_bypass(patched_app)
+        nor_bytes = _stage_wp1_nor((self.fixture / "nor.bin").read_bytes(), patched_preview, udisk_files)
 
-    def test_headless_boot_and_live_gdb_header(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="wp1-stub-e2e-") as td:
+        nor_path = tmp / "nor.bin"
+        nor_path.write_bytes(nor_bytes)
+        shutil.copyfile(self.rom, tmp / "probe-rom.bin")
+        frame_ppm = tmp / "frame.ppm"
+        input_txt = tmp / "input.txt"
+        input_txt.touch()
+        motor_log = tmp / "motor.log"
+        uart_log = tmp / "uart0.log"
+
+        env = os.environ.copy()
+        env.update({
+            "QEMU_WP1_FRAME": str(frame_ppm),
+            "QEMU_WP1_INPUT": str(input_txt),
+            "QEMU_WP1_MOTOR_LOG": str(motor_log),
+        })
+        argv = [
+            str(self.qemu),
+            "-M", "wp1-startup-probe",
+            "-L", str(tmp),
+            "-bios", str(nor_path),
+            "-display", "none",
+            "-monitor", "none",
+            "-serial", "none",
+            "-chardev", f"file,id=wp1-console,path={uart_log}",
+            "-icount", "shift=3,align=off",
+        ]
+        if gdb_port is not None:
+            argv += ["-gdb", f"tcp:127.0.0.1:{gdb_port}"]
+
+        qproc = subprocess.Popen(
+            argv,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        booted = _wait_for(
+            lambda: (
+                frame_ppm.is_file()
+                and frame_ppm.stat().st_size > 100000
+                and "system reboot, type 0x0!" in _read_text(uart_log)
+                and "post fps" in _read_text(uart_log).split("system reboot, type 0x0!")[-1]
+            ),
+            timeout=45.0,
+        )
+        self.assertTrue(booted, f"[{tag}] WP1 failed to reach watch face:\n{_read_text(uart_log)[-2000:]}")
+        time.sleep(0.4)
+        return qproc, frame_ppm, input_txt, motor_log, uart_log
+
+    def _open_wp1_via_applist(
+        self,
+        frame_ppm: Path,
+        input_txt: Path,
+        uart_log: Path,
+        tag: str,
+    ) -> None:
+        ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+        with Image.open(frame_ppm) as im:
+            im.convert("RGB").save(ARTIFACT_DIR / f"{tag}-01-watchface.png")
+
+        # Press physical side button -> opens applist_view (view 18).
+        uart_before_app = len(_read_text(uart_log))
+        _send_button(input_txt)
+        applist_ok = _wait_for(
+            lambda: "view 18 layout finished" in _read_text(uart_log)[uart_before_app:],
+            timeout=10.0,
+        )
+        self.assertTrue(applist_ok, f"[{tag}] side button did not open applist_view:\n{_read_text(uart_log)[-2000:]}")
+        time.sleep(0.4)
+        with Image.open(frame_ppm) as im:
+            im.convert("RGB").save(ARTIFACT_DIR / f"{tag}-02-applist.png")
+
+        # Tap floating "WP1 APPS" pill at (205, 457) -> opens view 240.
+        uart_before_tap = len(_read_text(uart_log))
+        _send_tap(input_txt, 205, 457)
+        opened = _wait_for(
+            lambda: "view 240 layout finished" in _read_text(uart_log)[uart_before_tap:],
+            timeout=12.0,
+        )
+        self.assertTrue(opened, f"[{tag}] tapping WP1 APPS pill did not open view 240:\n{_read_text(uart_log)[-2500:]}")
+        time.sleep(0.5)
+
+    def _gdb_run(self, port: int, commands: list[str], timeout: float = 20.0) -> str:
+        assert self.gdb is not None
+        args = [
+            self.gdb,
+            "--batch",
+            "-ex", "set pagination off",
+            "-ex", "set architecture armv7e-m",
+            "-ex", f"target remote 127.0.0.1:{port}",
+        ]
+        for cmd in commands:
+            args += ["-ex", cmd]
+        args += ["-ex", "detach"]
+        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        self.assertEqual(res.returncode, 0, f"gdb failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        return res.stdout
+
+    def test_applist_launcher_sample_app_motor_and_exit(self) -> None:
+        loader_bytes = self.loader_pkg.read_bytes()
+        app_bytes = self.app_pkg.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="wp1-stage4-app-") as td:
             tmp = Path(td)
-            patched_path, stub, _ = self._build_patched_app(tmp)
-
-            # 1. Headless boot through cmf-watch-utils wp1-stock profile with patched app.bin
-            run_dir = tmp / "emu-run"
-            cmd = [
-                "uv", "run", "cmf-watch-utils", "emu", "run",
-                "--profile", "wp1-stock",
-                "--fixtures", str(self.fixture),
-                "--app", str(patched_path),
-                "--rom", str(self.rom),
-                "--qemu", str(self.qemu),
-                "--headless",
-                "--seconds", "10",
-                "--output", str(run_dir),
-            ]
-            proc = subprocess.run(cmd, cwd=self.utils_dir, capture_output=True, text=True, timeout=60)
-            self.assertEqual(proc.returncode, 0, f"emu run failed:\n{proc.stdout}\n{proc.stderr}")
-
-            report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report.get("outcome"), "completed")
-
-            uart = (run_dir / "uart0.log").read_text(encoding="utf-8", errors="replace")
-            self.assertNotIn("ZEPHYR FATAL", uart)
-            self.assertIn("jx06001_icna3310", uart)
-
-            with Image.open(run_dir / "frame.ppm") as im:
-                self.assertEqual(im.size, (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
-                colors = im.getcolors(maxcolors=250000) or []
-                nonblack = sum(c for c, rgb in colors if rgb != (0, 0, 0))
-            self.assertGreater(nonblack, 1000, "expected rendered non-black pixels on 410x502 panel")
-
-            # 2. Live GDB inspection of WP1S stub header & view_name mapped at 0x1019B880
-            if not self.gdb:
-                self.skipTest("gdb / gdb-multiarch not available")
-
-            port = _free_tcp_port()
-            qproc = subprocess.Popen(
-                [
-                    str(self.qemu),
-                    "-M", "wp1-startup-probe",
-                    "-L", str(self.rom.parent),
-                    "-bios", str(run_dir / "nor.bin"),
-                    "-kernel", str(patched_path),
-                    "-display", "none",
-                    "-monitor", "none",
-                    "-serial", "none",
-                    "-gdb", f"tcp:127.0.0.1:{port}",
-                    "-S",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            qproc = None
+            uart_log = tmp / "uart0.log"
             try:
-                time.sleep(0.7)
-                expected_words = struct.unpack_from("<8I", stub, 0)
-                view_name_va = expected_words[5]
-                gdb_out = subprocess.run(
-                    [
-                        self.gdb, "--batch",
-                        "-ex", "set architecture armv7e-m",
-                        "-ex", f"target remote 127.0.0.1:{port}",
-                        "-ex", f"x/8wx {fw.APP_VBASE + fw.WP1_STUB_OFFSET:#x}",
-                        "-ex", f"x/s {view_name_va:#x}",
-                        "-ex", "detach",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    check=True,
-                ).stdout
-            finally:
-                qproc.terminate()
-                try:
-                    qproc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    qproc.kill()
+                qproc, frame_ppm, input_txt, motor_log, uart_log = self._start_qemu(
+                    tmp,
+                    {"WP1LOAD.BIN": loader_bytes, "WP1A00.BIN": app_bytes},
+                    "app",
+                )
+                self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "app")
 
-            for w in expected_words:
-                self.assertIn(f"0x{w:08x}", gdb_out.lower(), f"missing header word 0x{w:08x} in:\n{gdb_out}")
-            self.assertIn('"wp1_app_view"', gdb_out, f"missing view_name string in:\n{gdb_out}")
+                launcher_png = ARTIFACT_DIR / "app-03-launcher.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(launcher_png)
+
+                lstats = _frame_stats(frame_ppm)
+                self.assertEqual((lstats["w"], lstats["h"]), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
+                self.assertGreater(lstats["deep_bg"], 30000, f"missing launcher bg: {lstats}")
+                self.assertGreater(lstats["cyan"], 400, f"missing cyan WP1 LOADER RAM header: {lstats}")
+                self.assertGreater(lstats["card"], 15000, f"missing slot 0 app row card: {lstats}")
+                self.assertGreater(lstats["amber"], 10000, f"missing launcher BUZZ button: {lstats}")
+
+                # Tap slot 0 ("WP1 Hardware Lab") at (205, 154) -> launches standalone app from /NOR:/WP1A00.BIN!
+                uart_before_launch = len(_read_text(uart_log))
+                _send_tap(input_txt, 205, 154)
+                app_started = _wait_for(
+                    lambda: "set hr_flag:1" in _read_text(uart_log)[uart_before_launch:],
+                    timeout=10.0,
+                )
+                self.assertTrue(app_started, f"sample app did not activate VC9202 HR:\n{_read_text(uart_log)[-2500:]}")
+                time.sleep(0.6)
+
+                app_png = ARTIFACT_DIR / "app-04-sample-app.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(app_png)
+
+                astats = _frame_stats(frame_ppm)
+                self.assertGreater(astats["indigo"], 30000, f"missing standalone app indigo bg: {astats}")
+                self.assertGreater(astats["plum"], 30000, f"missing standalone app plum cards: {astats}")
+                self.assertGreater(astats["gold"], 300, f"missing gold WP1 APP: LAB header: {astats}")
+                self.assertGreater(astats["pink"], 10000, f"missing pink APP BUZZ button: {astats}")
+                self.assertGreater(astats["white"], 800, f"missing live battery/sensor text: {astats}")
+
+                # Tap pink "APP BUZZ" button at (205, 429) -> confirms motor PWM pulse from standalone app!
+                motor_before = _read_text(motor_log).splitlines()
+                _send_tap(input_txt, 205, 429)
+                buzzed = _wait_for(
+                    lambda: len(_read_text(motor_log).splitlines()) > len(motor_before),
+                    timeout=6.0,
+                )
+                self.assertTrue(buzzed, f"APP BUZZ did not trigger motor.log:\n{_read_text(motor_log)}")
+                new_lines = _read_text(motor_log).splitlines()[len(motor_before):]
+                self.assertTrue(
+                    any(len(ln.split()) >= 2 and int(ln.split()[1]) > 0 for ln in new_lines),
+                    f"no non-zero motor duty in {new_lines}",
+                )
+
+                # Physical side button (stock WP1 home key) cleanly tears down the running standalone
+                # app + launcher (set hr_flag:0, frees RES RAM, view 240 deleted) and returns to clock.
+                uart_before_exit = len(_read_text(uart_log))
+                _send_button(input_txt)
+                exited = _wait_for(
+                    lambda: (
+                        "view 240 deleted" in _read_text(uart_log)[uart_before_exit:]
+                        and "set hr_flag:0" in _read_text(uart_log)[uart_before_exit:]
+                    ),
+                    timeout=10.0,
+                )
+                self.assertTrue(exited, f"side button did not cleanly exit sample app & view 240:\n{_read_text(uart_log)[-2000:]}")
+                time.sleep(0.5)
+
+                exit_png = ARTIFACT_DIR / "app-05-watchface.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(exit_png)
+                estats = _frame_stats(frame_ppm)
+                self.assertEqual(estats["pink"], 0, f"sample app UI lingered after exit: {estats}")
+                self.assertEqual(estats["indigo"], 0, f"sample app bg lingered after exit: {estats}")
+                self.assertGreater(_pixel_diff_count(app_png, exit_png), 50000)
+
+                full_uart = _read_text(uart_log)
+                self.assertNotIn("ZEPHYR FATAL", full_uart)
+                self.assertNotIn("MllcFailedHook", full_uart)
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "app-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
+
+    def test_crash_guard_blocks_ram_loader_and_recovers(self) -> None:
+        loader_bytes = self.loader_pkg.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="wp1-crash-guard-") as td:
+            tmp = Path(td)
+            qproc = None
+            uart_log = tmp / "uart0.log"
+            try:
+                qproc, frame_ppm, input_txt, _, uart_log = self._start_qemu(
+                    tmp,
+                    {"WP1LOAD.BIN": loader_bytes, "WP1BOOT.FLG": b"WP1G"},
+                    "guard",
+                )
+                self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "guard")
+                guard_png = ARTIFACT_DIR / "guard-03-safemode.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(guard_png)
+
+                stats = _frame_stats(frame_ppm)
+                self.assertGreater(stats["slate"], 30000, f"missing XIP safe-mode slate bg: {stats}")
+                self.assertGreater(stats["red"], 400, f"missing red CRASH GUARD SAFE header: {stats}")
+                self.assertEqual(stats["amber"], 0, f"Crash Guard failed to block RAM loader: {stats}")
+
+                uart_before_exit = len(_read_text(uart_log))
+                _send_button(input_txt)
+                exited = _wait_for(
+                    lambda: (
+                        "view 240 deleted" in _read_text(uart_log)[uart_before_exit:]
+                        and "set hr_flag:0" in _read_text(uart_log)[uart_before_exit:]
+                    ),
+                    timeout=10.0,
+                )
+                self.assertTrue(exited, f"Crash Guard safe-mode did not exit cleanly:\n{_read_text(uart_log)[-2500:]}")
+                full_uart = _read_text(uart_log)
+                self.assertNotIn("ZEPHYR FATAL", full_uart)
+                self.assertNotIn("MllcFailedHook", full_uart)
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "guard-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
+
+    def test_ble_channel_info_push_motor_and_delete(self) -> None:
+        if not self.gdb:
+            self.skipTest("gdb / gdb-multiarch not available")
+
+        stub = self.stub_bin.read_bytes()
+        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
+        ble_default_va, ble_handle_va = unpacked[11], unpacked[12]
+        expected_ble_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_BLE_CALL, ble_default_va & ~1))[0]
+
+        with tempfile.TemporaryDirectory(prefix="wp1-ble-chan-") as td:
+            tmp = Path(td)
+            port = _free_tcp_port()
+            qproc = None
+            uart_log = tmp / "uart0.log"
+            try:
+                qproc, _, _, motor_log, uart_log = self._start_qemu(
+                    tmp,
+                    {"WP1LOAD.BIN": self.loader_pkg.read_bytes(), "WP1A00.BIN": self.app_pkg.read_bytes()},
+                    "ble",
+                    gdb_port=port,
+                )
+                motor_before = _read_text(motor_log).splitlines()
+
+                # Run 4 BLE commands in one thread-context GDB session:
+                #   1. CMD_INFO (0x90A0) -> expect WP1B + mask=0x0001
+                #   2. CMD_PUSH (0x90A1) -> write 12-byte test file into slot 1 (/NOR:/WP1A01.BIN)
+                #   3. CMD_INFO (0x90A0) -> expect mask=0x0003
+                #   4. CMD_DELETE (0x90A2) slot 1 -> CMD_INFO expect mask=0x0001
+                #   5. CMD_MOTOR (0x90A3) [200, 0] -> triggers motor.log
+                regs = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc", "xpsr"]
+
+                def call_ble(tag: str, cmd_id: int, payload_bytes: bytes) -> list[str]:
+                    cmds = []
+                    for idx, b in enumerate(payload_bytes):
+                        cmds.append(f"set *(unsigned char *)($inbuf + {idx}) = {b:#x}")
+                    cmds += [
+                        f"set $r0 = {cmd_id:#x}",
+                        "set $r1 = $inbuf",
+                        f"set $r2 = {len(payload_bytes)}",
+                        "set $r3 = $outbuf",
+                        "set *(unsigned int *)$sp = 64",
+                        "set $lr = $spin | 1",
+                        f"set $pc = {ble_handle_va & ~1:#x}",
+                        "set $xpsr = $xpsr | 0x01000000",
+                        "tbreak *$spin",
+                        "continue",
+                        f'printf "{tag}_RC=%d\\n", $r0',
+                        f'printf "{tag}_W0=0x%08x W1=0x%08x W2=0x%08x W3=0x%08x\\n", *(unsigned int *)$outbuf, *(unsigned int *)($outbuf+4), *(unsigned int *)($outbuf+8), *(unsigned int *)($outbuf+12)',
+                    ]
+                    return cmds
+
+                push_payload = bytes([1, 3]) + struct.pack("<I", 0) + b"WP1_BLE_PUSH"
+                gdb_cmds = [
+                    f"x/1wx {fw.WP1_BLE_CALL:#x}",
+                    f"tbreak *{WP1_OS_MUTEX_LOCK:#x}",
+                    "continue",
+                    *(f"set $saved_{r} = ${r}" for r in regs),
+                    "set $spin = ((unsigned)$sp - 32) & ~3",
+                    "set *(unsigned short *)$spin = 0xe7fe",
+                    "set $inbuf = ((unsigned)$sp - 128) & ~3",
+                    "set $outbuf = ((unsigned)$sp - 224) & ~3",
+                    "set $sp = ((unsigned)$sp - 256) & ~7",
+                    *call_ble("INFO1", 0x90A0, b""),
+                    *call_ble("PUSH1", 0x90A1, push_payload),
+                    *call_ble("INFO2", 0x90A0, b""),
+                    *call_ble("DEL1", 0x90A2, bytes([1])),
+                    *call_ble("INFO3", 0x90A0, b""),
+                    *call_ble("MOT1", 0x90A3, bytes([200, 0])),
+                    *(f"set ${r} = $saved_{r}" for r in regs),
+                ]
+                gdb_out = self._gdb_run(port, gdb_cmds, timeout=25.0)
+                ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                (ARTIFACT_DIR / "ble-gdb.log").write_text(gdb_out, encoding="utf-8")
+
+                # Verify patched bl instruction at 0x1008D268.
+                self.assertIn(f"0x{expected_ble_bl:08x}", gdb_out.lower(), f"BLE_CALL bl mismatch:\n{gdb_out}")
+
+                # Verify INFO1: 32 bytes, "WP1B" (0x42315057), loader=1 & mask=0x0001 in W3 (bytes 12..15).
+                self.assertIn("INFO1_RC=32", gdb_out)
+                self.assertIn("INFO1_W0=0x42315057", gdb_out)
+                self.assertIn("W3=0x00000001", gdb_out.split("INFO1_W0=")[1].splitlines()[0])
+
+                # Verify PUSH1 succeeded ("WP1\x00" = 0x00315057) and INFO2 mask flipped to 0x0003!
+                self.assertIn("PUSH1_RC=4", gdb_out)
+                self.assertIn("PUSH1_W0=0x00315057", gdb_out)
+                self.assertIn("INFO2_RC=32", gdb_out)
+                self.assertIn("W3=0x00000003", gdb_out.split("INFO2_W0=")[1].splitlines()[0])
+
+                # Verify DEL1 succeeded and INFO3 mask returned to 0x0001!
+                self.assertIn("DEL1_RC=4", gdb_out)
+                self.assertIn("DEL1_W0=0x00315057", gdb_out)
+                self.assertIn("INFO3_RC=32", gdb_out)
+                self.assertIn("W3=0x00000001", gdb_out.split("INFO3_W0=")[1].splitlines()[0])
+
+                # Verify MOT1 succeeded and triggered motor.log!
+                self.assertIn("MOT1_RC=4", gdb_out)
+                self.assertIn("MOT1_W0=0x00315057", gdb_out)
+                buzzed = _wait_for(
+                    lambda: len(_read_text(motor_log).splitlines()) > len(motor_before),
+                    timeout=5.0,
+                )
+                self.assertTrue(buzzed, f"BLE CMD_MOTOR did not trigger motor.log:\n{_read_text(motor_log)}")
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "ble-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
+
+
+    def test_virtual_aota_extract_and_boot(self) -> None:
+        """Stage 5 virtual-AOTA proof: verifies target/wp1/fw-wp1.bin, extracts its nested app.bin,
+        boots headless in WP1 QEMU, and opens the RAM launcher via native applist tap."""
+        fw_ota_path = Path(os.environ.get("CMF_WP1_FW_OTA", DEFAULT_FW_OTA))
+        if not fw_ota_path.is_file():
+            self.skipTest("target/wp1/fw-wp1.bin not present; run scripts/build-wp1")
+        ota_bytes = fw_ota_path.read_bytes()
+        info = wp1.verify_aota_wp1(ota_bytes)
+        self.assertEqual(info["agps_bytes"], 1242696)
+        extracted_app = wp1.extract_app_wp1(ota_bytes)
+
+        with tempfile.TemporaryDirectory(prefix="wp1-aota-boot-") as td:
+            tmp = Path(td)
+            qproc = None
+            uart_log = tmp / "uart0.log"
+            try:
+                qproc, frame_ppm, input_txt, _, uart_log = self._start_qemu(
+                    tmp,
+                    {"WP1LOAD.BIN": self.loader_pkg.read_bytes(), "WP1A00.BIN": self.app_pkg.read_bytes()},
+                    "aota",
+                    patched_app=extracted_app,
+                )
+                self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "aota")
+                stats = _frame_stats(frame_ppm)
+                self.assertGreater(stats["cyan"], 400, f"AOTA-extracted app did not open cyan launcher: {stats}")
+                self.assertGreater(stats["card"], 15000, f"AOTA-extracted app missing slot 0 row: {stats}")
+                full_uart = _read_text(uart_log)
+                self.assertNotIn("ZEPHYR FATAL", full_uart)
+                self.assertNotIn("MllcFailedHook", full_uart)
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "aota-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
 
 
 if __name__ == "__main__":

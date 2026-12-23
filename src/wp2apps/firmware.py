@@ -198,16 +198,30 @@ GUARD_WP3 = (
     (0x1015533A, 0x100BA94C, FORCED_REBOOT),
     (0x100D58B2, 0x100D48B4, WF_PARSE),
 )
-# Watch Pro 1 D395 (ats3085c_jx_watch_ext_nor_max) 11.0.0.57 (docs/recon-wp1.md): lazy-entry stub appended at
-# the end of stock app.bin inside the 0x1A0000-byte fw0_sys partition (0x4780 bytes available).
+# Watch Pro 1 D395 (ats3085c_jx_watch_ext_nor_max) 11.0.0.57 (docs/recon-wp1.md): lazy-entry stub and relocated
+# view table appended at the end of stock app.bin inside the 0x1A0000-byte fw0_sys partition (0x4780 bytes available).
 WP1_STOCK_SHA256_PREFIX = "c1575158e9c741df"
 WP1_NOR_APP_SIZE = 0x1A0000
 WP1_STUB_OFFSET = 0x19B880
 WP1_STUB_MAX = WP1_NOR_APP_SIZE - WP1_STUB_OFFSET
 WP1_SCREEN_W, WP1_SCREEN_H = 410, 502
+WP1_VIEW_TABLE, WP1_VIEW_TABLE_END = 0x10037198, 0x10037BE8
+# 0x100CFAB4 (service table end) and 0x100D86E8 (init pointer table start) share the same boundary values and must NOT
+# be patched; only ui_view_create's view-table loop at 0x10114CD6..0x10114CD8 loads these literals.
+WP1_VIEW_START_LITERALS = (0x10114EFC,)
+WP1_VIEW_END_LITERALS = (0x10114F00,)
 WP1_VIEW_ID = 0x00F0
+WP1_VIEW_ORDER = 0x0102
+WP1_APPLIST_VIEW_REC = 0x10037498
+WP1_STOCK_APPLIST_PROC = 0x10054A71
+# `bl wewear_ble_read_payload` in wewear_ble_dispatcher's unknown-cmd branch (docs/recon-wp1.md Section 8).
+WP1_BLE_CALL, WP1_STOCK_BLE_READ = 0x1008D268, 0x10088ED8
 WP1_STUB_HEADER = struct.Struct("<4sIHHHHIIII")
-WP1_HEADERS = {1: WP1_STUB_HEADER}
+# version 2 adds applist_proc: replaces applist_view (0x0012)'s proc in the relocated view table.
+WP1_STUB_HEADER_V2 = struct.Struct("<4sIHHHHIIIII")
+# version 3 adds ble_default (replaces bl at WP1_BLE_CALL) and ble_handle (direct command handler).
+WP1_STUB_HEADER_V3 = struct.Struct("<4sIHHHHIIIIIII")
+WP1_HEADERS = {1: WP1_STUB_HEADER, 2: WP1_STUB_HEADER_V2, 3: WP1_STUB_HEADER_V3}
 # list style descriptor +0xC: its layout; the same slot of the waterfall style ("Grid View", 0x101EB184)
 APPLIST_LAYOUT = 0x101EB160
 STOCK_APPLIST_LAYOUT = 0x1005EEE5
@@ -753,8 +767,8 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
 
 
 def patch_wp1(app: bytes, stub: bytes) -> bytes:
-    """Watch Pro 1 (D395 / 11.0.0.57): appends fw/wp1-stub at WP1_STUB_OFFSET and recomputes ACTH checksums.
-    Version 1 is append-only (zero modifications to stock code or view tables; stock boot and BLE OTA stay untouched)."""
+    """Watch Pro 1 (D395 / 11.0.0.57): appends fw/wp1-stub at WP1_STUB_OFFSET, relocates the stock view table with
+    lazy-entry view 0x00F0, and recomputes ACTH checksums. Stock boot, watch face, and BLE OTA stay untouched."""
     if not hashlib.sha256(app).hexdigest().startswith(WP1_STOCK_SHA256_PREFIX):
         raise ValueError("not the stock D395 11.0.0.57 app.bin (sha256 mismatch)")
     out = bytearray(app)
@@ -765,7 +779,9 @@ def patch_wp1(app: bytes, stub: bytes) -> bytes:
 
 
 def add_stub_wp1(out: bytearray, stub: bytes) -> None:
-    """Validates a WP1S stub header (fw/wp1-stub) and appends it 4-byte-aligned at WP1_STUB_OFFSET."""
+    """Validates a WP1S stub header (fw/wp1-stub), appends it at WP1_STUB_OFFSET, appends a relocated copy of the
+    110-entry stock view table plus view 0x00F0 (hooking applist_view 0x0012 in header v2), and updates
+    ui_view_create's table-boundary literals."""
     if len(stub) < WP1_STUB_HEADER.size:
         raise ValueError("bad wp1 stub header")
     magic, version, width, height, view_id, reserved, view_proc, view_name, read_accel, set_hr = (
@@ -774,18 +790,51 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
     if (magic != b"WP1S" or version not in WP1_HEADERS or width != WP1_SCREEN_W
             or height != WP1_SCREEN_H or view_id != WP1_VIEW_ID or reserved != 0):
         raise ValueError("bad wp1 stub header")
+    hdr_fmt = WP1_HEADERS[version]
+    if len(stub) < hdr_fmt.size:
+        raise ValueError("bad wp1 stub header")
+    applist_proc = WP1_STUB_HEADER_V2.unpack_from(stub)[10] if version >= 2 else 0
+    ble_default, ble_handle = WP1_STUB_HEADER_V3.unpack_from(stub)[11:13] if version >= 3 else (0, 0)
     base = APP_VBASE + WP1_STUB_OFFSET
-    if not all(p & 1 and base <= (p & ~1) < base + len(stub) for p in (view_proc, read_accel, set_hr)):
+    code_ptrs = (
+        [view_proc, read_accel, set_hr]
+        + ([applist_proc] if applist_proc else [])
+        + ([ble_default, ble_handle] if version >= 3 else [])
+    )
+    if not all(p & 1 and base <= (p & ~1) < base + len(stub) for p in code_ptrs):
         raise ValueError("bad wp1 stub header: code pointer outside stub")
     if not base <= view_name < base + len(stub):
         raise ValueError("bad wp1 stub header: view_name outside stub")
-    padded_len = len(stub) + (-len(stub) % 4)
-    if padded_len > WP1_STUB_MAX:
-        raise ValueError(f"wp1 stub takes {padded_len:#x} bytes; the limit is {WP1_STUB_MAX:#x}")
     if len(out) != WP1_STUB_OFFSET:
         raise ValueError(f"wp1 app.bin is {len(out):#x} bytes; the stub goes at {WP1_STUB_OFFSET:#x}")
     out += stub
+    out += bytes(-len(out) % 8)
+    table = APP_VBASE + len(out)
+    table_off = len(out)
+    out += out[WP1_VIEW_TABLE - APP_VBASE:WP1_VIEW_TABLE_END - APP_VBASE]
+    if applist_proc:
+        applist_proc_off = table_off + (WP1_APPLIST_VIEW_REC - WP1_VIEW_TABLE) + 4
+        if struct.unpack_from("<I", out, applist_proc_off)[0] != WP1_STOCK_APPLIST_PROC:
+            raise ValueError("unexpected stock applist_view proc in relocated WP1 view table")
+        struct.pack_into("<I", out, applist_proc_off, applist_proc)
+    out += VIEW_RECORD.pack(view_name, view_proc, 0, 0, view_id, WP1_VIEW_ORDER, width, height)
+    view_end = APP_VBASE + len(out)
     out += bytes(-len(out) % 4)
+    if len(out) - WP1_STUB_OFFSET > WP1_STUB_MAX:
+        raise ValueError(
+            f"wp1 stub and view table take {len(out) - WP1_STUB_OFFSET:#x} bytes; the limit is {WP1_STUB_MAX:#x}"
+        )
+    for lit in WP1_VIEW_START_LITERALS:
+        put(out, lit, struct.pack("<I", WP1_VIEW_TABLE), struct.pack("<I", table))
+    for lit in WP1_VIEW_END_LITERALS:
+        put(out, lit, struct.pack("<I", WP1_VIEW_TABLE_END), struct.pack("<I", view_end))
+    if ble_default:
+        put(
+            out,
+            WP1_BLE_CALL,
+            thumb_bl(WP1_BLE_CALL, WP1_STOCK_BLE_READ),
+            thumb_bl(WP1_BLE_CALL, ble_default & ~1),
+        )
 
 
 def add_emoji(out: bytearray, font: bytes) -> None:

@@ -1,0 +1,98 @@
+/dts-v1/;
+
+/* Clean-room starter DeviceTree for CMF Watch Pro 1 (D395 / ATS3085C).
+ * Pinmux and peripheral bindings derived from verified 11.0.0.57 boot recon (docs/recon-wp1.md).
+ */
+
+/ {
+	model = "CMF Watch Pro 1 (D395 / ATS3085C)";
+	compatible = "nothing,cmf-watch-pro-1", "actions,ats3085c";
+
+	chosen {
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+		zephyr,flash = &spinor0;
+		zephyr,display = &icna3310_panel;
+	};
+
+	soc {
+		spinor0: flash@10000000 {
+			compatible = "actions,spinor";
+			reg = <0x10000000 0x02000000>; /* 32 MiB external SPI NOR */
+			erase-block-size = <4096>;
+			write-block-size = <4>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				fw0_sys: partition@10000 {
+					label = "fw0_sys";
+					reg = <0x00010000 0x001a0000>; /* 1,664 KiB ACTH app */
+				};
+				fw0_sdfs: partition@1b0000 {
+					label = "fw0_sdfs";
+					reg = <0x001b0000 0x00008000>;
+				};
+				udisk: partition@1200000 {
+					label = "udisk";
+					reg = <0x01200000 0x00400000>; /* 4 MiB writable /NOR: FAT12 */
+				};
+			};
+		};
+
+		uart0: uart@40038000 {
+			status = "okay";
+			current-speed = <115200>;
+		};
+
+		uart2: uart@40040000 {
+			status = "okay";
+			interrupts = <24 0>;
+			ag3352_gps: gps@0 {
+				compatible = "airoha,ag3352";
+				label = "gps";
+			};
+		};
+
+		i2c0: i2c@0 {
+			status = "okay";
+			cst820: touch@15 {
+				compatible = "hynitron,cst820";
+				reg = <0x15>;
+				label = "tpkey_jx06001_cst820";
+			};
+		};
+
+		i2cmt0: i2cmt@0 {
+			status = "okay";
+			stk8321: accel@1f {
+				compatible = "sensortek,stk8321";
+				reg = <0x1f>;
+				label = "STK8321";
+			};
+		};
+
+		i2cmt1: i2cmt@1 {
+			status = "okay";
+			vc9202: ppg@33 {
+				compatible = "vcxx,vc9202";
+				reg = <0x33>;
+				irq-gpio = <63>;
+				label = "VC9202";
+			};
+		};
+
+		lcdc0: lcdc@40064020 {
+			status = "okay";
+			icna3310_panel: panel@0 {
+				compatible = "chipone,icna3310";
+				label = "jx06001_icna3310";
+				width = <410>;
+				height = <502>;
+				te-gpio = <35>;
+			};
+		};
+	};
+};

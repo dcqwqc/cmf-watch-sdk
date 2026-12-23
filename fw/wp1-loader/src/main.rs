@@ -1,39 +1,117 @@
 #![no_std]
 #![no_main]
 
-//! Relocatable loader scaffold for CMF Watch Pro 1 (D395 / `11.0.0.57`).
+//! Relocatable NOR multi-app launcher & runtime for CMF Watch Pro 1 (D395 / `11.0.0.57`).
 //!
-//! Linked at `ORIGIN = 0` with `--emit-relocs` and `+no-movt` so `wp1-stub` can load
-//! it into UI memory on demand from `/NOR:/wp1apps/`.
+//! - Scans `/NOR:/WP1A00.BIN` .. `/NOR:/WP1A15.BIN` for valid `WP2A` `KIND_APP` packages.
+//! - Renders a native LVGL 410x502 launcher showing live battery % + clickable installed app rows.
+//! - Tapping an app row arms an app-level Crash Guard (`/NOR:/WP1APP.FLG`), relocates the app into
+//!   `ui_mem` `RES` RAM (`0x180F4800+`), passes `&API_TABLE` (`WP1L` ABI 1.1) so apps need zero
+//!   stock firmware addresses, and runs it live.
+//! - Side button while an app runs cleanly tears down the app, frees `RES` RAM, and returns to the
+//!   launcher; side button on the launcher pops back to the stock watch UI.
 
 mod api;
 
-use api::{AccelSample, HrSummary, Wp1Api};
+use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, Wp1Api, WP1_APP_SLOTS};
+use core::arch::asm;
+use core::ffi::c_void;
+use core::mem::{size_of, transmute};
 use core::panic::PanicInfo;
+use core::ptr::{null_mut, write_bytes};
+use wp2_core::pkg::{self, HEADER_SIZE, KIND_APP};
+
+type FsFile = [u8; 0x2C];
+
+static ALLOC_TAG: [u8; 10] = *b"wp1_ld_ui\0";
+static APP_ALLOC_TAG: [u8; 10] = *b"wp1_app_s\0";
+static APP_GUARD_PATH: &[u8] = b"/NOR:/WP1APP.FLG\0";
+
+// Launcher RGB565 palette.
+const BG_DEEP: u16 = 0x0883;     // #081018
+const CARD_PANEL: u16 = 0x1947;  // #182838
+const ACCENT_CYAN: u16 = 0x47BF; // #40F4FF
+const GUARD_RED: u16 = 0xE228;   // #E04440
+const BTN_AMBER: u16 = 0xFCC0;   // #FF9800
+const TEXT_WHITE: u16 = 0xFFFF;
+const TEXT_MUTED: u16 = 0x9CF3;
+const TEXT_DARK: u16 = 0x0841;
+
+const LV_ALIGN_CENTER: u8 = 9;
+const LV_EVENT_CLICKED: u32 = 7;
+const LV_OBJ_FLAG_CLICKABLE: u32 = 0x2;
+const LV_STYLE_BG_COLOR: u32 = 0x20;
+const LV_STYLE_BG_OPA: u32 = 0x21;
+const LV_STYLE_RADIUS: u32 = 0x60;
+const LV_STYLE_TEXT_COLOR: u32 = 0x457;
+const LV_STYLE_TEXT_OPA: u32 = 0x458;
+const LV_STYLE_TEXT_FONT: u32 = 0x1459;
+const LV_STYLE_TEXT_ALIGN: u32 = 0x145D;
+
+macro_rules! stock {
+    ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
+        unsafe { transmute::<usize, extern "C" fn($($t),*) -> $r>($addr as usize) }
+    };
+}
+
+/// Active loader pointer used only by `Wp1Api` UI callbacks while a loader view is mounted.
+/// Lives in `.data` (relocated into writable `RES` RAM!).
+static mut ACTIVE_LOADER: *mut LoaderState = null_mut();
+
+#[derive(Copy, Clone)]
+struct SlotInfo {
+    present: bool,
+    slot: u8,
+    name: [u8; 24],
+}
+
+#[repr(C)]
+struct RowClick {
+    loader: *mut LoaderState,
+    slot: u8,
+}
+
+#[repr(C)]
+struct LoaderState {
+    view_id: u16,
+    running_slot: u8,
+    app_guard_tripped: u8,
+    scr: Obj,
+    launcher_root: Obj,
+    app_root: Obj,
+    app_block: *mut u8,
+    app_entry: u32,
+    app_ctx: *mut c_void,
+    font_open: u32,
+    font: [u32; 16],
+    slots: [SlotInfo; WP1_APP_SLOTS],
+    row_clicks: [RowClick; 4],
+    status_buf: [u8; 64],
+}
+
+// --- Wp1Api implementation ---
 
 extern "C" fn api_read_accel(out: *mut AccelSample) -> i32 {
     if out.is_null() {
         return -22;
     }
-    let getter: extern "C" fn(*mut AccelSample) -> i32 =
-        unsafe { core::mem::transmute(api::PROP_ACCEL_GET as usize) };
-    getter(out)
+    stock!(api::PROP_ACCEL_GET, fn(*mut AccelSample) -> i32)(out)
 }
 
 extern "C" fn api_set_hr_enabled(enable: u32) {
-    let setter: extern "C" fn(u32) =
-        unsafe { core::mem::transmute(api::SET_HR_FLAG as usize) };
-    setter(if enable != 0 { 1 } else { 0 });
+    stock!(api::SET_HR_FLAG, fn(u32) -> ())(if enable != 0 { 1 } else { 0 });
 }
 
 extern "C" fn api_read_hr(out: *mut HrSummary) -> i32 {
     if out.is_null() {
         return -22;
     }
-    let getter: extern "C" fn(*mut *const u8) -> i32 =
-        unsafe { core::mem::transmute(api::PROP_HR_GET as usize) };
+    let enabled = unsafe { core::ptr::read_volatile(api::HR_FLAG_SRAM as *const u8) & 1 };
     let mut rec_ptr: *const u8 = core::ptr::null();
-    if getter(&mut rec_ptr) < 0 || rec_ptr.is_null() {
+    if stock!(api::PROP_HR_GET, fn(*mut *const u8) -> i32)(&mut rec_ptr) < 0 || rec_ptr.is_null() {
+        unsafe {
+            *out = HrSummary { rest: 0, min: 0, max: 0, current: 0, valid_num: 0, enabled, _pad: 0 };
+        }
         return -5;
     }
     unsafe {
@@ -42,8 +120,156 @@ extern "C" fn api_read_hr(out: *mut HrSummary) -> i32 {
         (*out).max = *rec_ptr.add(0x122);
         (*out).current = *rec_ptr.add(0x123);
         (*out).valid_num = core::ptr::read_unaligned(rec_ptr.add(0x124) as *const u16);
+        (*out).enabled = enabled;
+        (*out)._pad = 0;
     }
     0
+}
+
+extern "C" fn api_motor_buzz(strength: u32, pattern: u32) -> i32 {
+    stock!(api::MOTOR_VIBRATE, fn(*const c_void, u32, u32) -> i32)(
+        api::DEV_MOTOR as *const c_void,
+        strength,
+        pattern,
+    )
+}
+
+extern "C" fn api_read_battery(out: *mut BatteryInfo) -> i32 {
+    if out.is_null() {
+        return -22;
+    }
+    let pct = stock!(api::POWER_GET_BAT_CAPACITY, fn() -> i32)().clamp(0, 100) as u8;
+    let uv = stock!(api::POWER_GET_BAT_VOL_UV, fn() -> i32)().max(0) as u32;
+    let chg = (stock!(api::POWER_GET_CHARGE_STATUS, fn() -> i32)() == 3) as u8;
+    unsafe {
+        (*out).percent = pct;
+        (*out).charging = chg;
+        (*out).mv = (uv / 1000).min(65535) as u16;
+    }
+    0
+}
+
+extern "C" fn api_alloc(size: u32) -> *mut u8 {
+    let p = stock!(api::APP_MEM_MALLOC, fn(u32, *const u8) -> *mut u8)(size, APP_ALLOC_TAG.as_ptr());
+    if !p.is_null() {
+        unsafe { write_bytes(p, 0, size as usize) };
+    }
+    p
+}
+
+extern "C" fn api_free(ptr: *mut u8) {
+    if !ptr.is_null() {
+        stock!(api::APP_MEM_FREE, fn(*mut u8) -> ())(ptr);
+    }
+}
+
+extern "C" fn api_panel_create(
+    parent: Obj,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    rgb565: u16,
+    radius: u16,
+) -> Obj {
+    let o = stock!(api::LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
+    if !o.is_null() {
+        stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(o, x, y);
+        stock!(api::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(o, w, h);
+        local_style(o, LV_STYLE_BG_COLOR, rgb565 as u32);
+        local_style(o, LV_STYLE_BG_OPA, 0xFF);
+        if radius != 0 {
+            local_style(o, LV_STYLE_RADIUS, radius as u32);
+        }
+    }
+    o
+}
+
+extern "C" fn api_label_create(
+    parent: Obj,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    text: *const u8,
+    rgb565: u16,
+    align: u8,
+) -> Obj {
+    let l = stock!(api::LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
+    if !l.is_null() {
+        stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(l, x, y);
+        stock!(api::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(l, w, h);
+        let ld = unsafe { ACTIVE_LOADER };
+        if !ld.is_null() && unsafe { (*ld).font_open != 0 } {
+            local_style(l, LV_STYLE_TEXT_FONT, unsafe { (*ld).font.as_ptr() as u32 });
+        }
+        local_style(l, LV_STYLE_TEXT_COLOR, rgb565 as u32);
+        local_style(l, LV_STYLE_TEXT_OPA, 0xFF);
+        local_style(l, LV_STYLE_TEXT_ALIGN, align as u32);
+        if !text.is_null() {
+            stock!(api::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(l, text);
+        }
+    }
+    l
+}
+
+extern "C" fn api_label_set_text(lbl: Obj, text: *const u8) {
+    if !lbl.is_null() && !text.is_null() {
+        stock!(api::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(lbl, text);
+    }
+}
+
+extern "C" fn api_button_create(
+    parent: Obj,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    text: *const u8,
+    bg565: u16,
+    txt565: u16,
+    cb: extern "C" fn(Obj),
+    user_data: Obj,
+) -> Obj {
+    let btn = api_panel_create(parent, x, y, w, h, bg565, 20);
+    if !btn.is_null() {
+        stock!(api::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ())(btn, LV_OBJ_FLAG_CLICKABLE);
+        stock!(api::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ())(
+            btn,
+            cb,
+            LV_EVENT_CLICKED,
+            user_data,
+        );
+        let lbl = api_label_create(btn, 0, 0, w, 40, text, txt565, api::TEXT_ALIGN_CENTER);
+        if !lbl.is_null() {
+            stock!(api::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(lbl, LV_ALIGN_CENTER, 0, 0);
+        }
+    }
+    btn
+}
+
+extern "C" fn api_event_user_data(event: Obj) -> Obj {
+    if event.is_null() {
+        return null_mut();
+    }
+    stock!(api::LV_EVENT_GET_USER_DATA, fn(Obj) -> Obj)(event)
+}
+
+extern "C" fn api_timer_create(cb: extern "C" fn(Obj), period_ms: u32, user_data: Obj) -> Obj {
+    stock!(api::LV_TIMER_CREATE, fn(extern "C" fn(Obj), u32, Obj) -> Obj)(cb, period_ms, user_data)
+}
+
+extern "C" fn api_timer_del(timer: Obj) {
+    if !timer.is_null() {
+        stock!(api::LV_TIMER_DEL, fn(Obj) -> ())(timer);
+    }
+}
+
+extern "C" fn api_timer_user_data(timer: Obj) -> Obj {
+    if timer.is_null() {
+        return null_mut();
+    }
+    unsafe { *(timer as *const Obj).add(3) }
 }
 
 #[used]
@@ -57,15 +283,543 @@ pub static API_TABLE: Wp1Api = Wp1Api {
     read_accel: api_read_accel,
     set_hr_enabled: api_set_hr_enabled,
     read_hr: api_read_hr,
+    motor_buzz: api_motor_buzz,
+    read_battery: api_read_battery,
+    alloc: api_alloc,
+    free: api_free,
+    panel_create: api_panel_create,
+    label_create: api_label_create,
+    label_set_text: api_label_set_text,
+    button_create: api_button_create,
+    event_user_data: api_event_user_data,
+    timer_create: api_timer_create,
+    timer_del: api_timer_del,
+    timer_user_data: api_timer_user_data,
 };
 
-/// Relocatable entry point placed at offset 0 (`.entry`).
+// --- Relocatable entry point (offset 0) ---
+
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".entry")]
-pub extern "C" fn loader_main(_view_id: u16, msg_id: u8, _msg_data: *mut u8) -> i32 {
+pub extern "C" fn loader_main(
+    view_id: u16,
+    msg_id: u8,
+    msg_data: *mut u8,
+    ctx_slot: *mut *mut c_void,
+) -> i32 {
+    let _ = &API_TABLE;
     match msg_id {
-        2 | 3 | 4 | 5 | 7 | 8 => 0,
+        api::MSG_VIEW_LAYOUT => unsafe { layout_loader(view_id, msg_data as *mut *mut c_void, ctx_slot) },
+        api::MSG_VIEW_DELETE => {
+            unsafe { delete_loader(ctx_slot) };
+            0
+        }
+        api::MSG_VIEW_KEY => unsafe { handle_key(msg_data, ctx_slot) },
         _ => 0,
+    }
+}
+
+unsafe fn layout_loader(
+    view_id: u16,
+    view_data: *mut *mut c_void,
+    ctx_slot: *mut *mut c_void,
+) -> i32 {
+    if view_data.is_null() || ctx_slot.is_null() {
+        return -22;
+    }
+    unsafe { delete_loader(ctx_slot) };
+
+    let disp = unsafe { *view_data };
+    let scr = stock!(api::LV_DISP_GET_SCR_ACT, fn(*mut c_void) -> Obj)(disp);
+    if scr.is_null() {
+        return -12;
+    }
+
+    let raw = stock!(api::APP_MEM_MALLOC, fn(u32, *const u8) -> *mut u8)(
+        size_of::<LoaderState>() as u32,
+        ALLOC_TAG.as_ptr(),
+    );
+    if raw.is_null() {
+        return -12;
+    }
+    unsafe { write_bytes(raw, 0, size_of::<LoaderState>()) };
+    let st = raw as *mut LoaderState;
+    let s = unsafe { &mut *st };
+    s.view_id = view_id;
+    s.running_slot = 0xFF;
+    s.scr = scr;
+    unsafe {
+        *ctx_slot = st as *mut c_void;
+        ACTIVE_LOADER = st;
+    }
+
+    let font_rc = stock!(api::LVGL_BITMAP_FONT_OPEN, fn(*mut u32, u32) -> i32)(
+        s.font.as_mut_ptr(),
+        api::FONT_PATH_32,
+    );
+    s.font_open = (font_rc == 0) as u32;
+
+    scan_app_slots(s);
+    build_launcher_ui(s);
+    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(view_id);
+    0
+}
+
+unsafe fn delete_loader(ctx_slot: *mut *mut c_void) {
+    if ctx_slot.is_null() {
+        return;
+    }
+    let st = unsafe { *ctx_slot } as *mut LoaderState;
+    if st.is_null() {
+        return;
+    }
+    unsafe { *ctx_slot = null_mut() };
+    let s = unsafe { &mut *st };
+
+    unsafe { stop_running_app(s) };
+    if !s.launcher_root.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
+        s.launcher_root = null_mut();
+    }
+    api_set_hr_enabled(0);
+
+    if s.font_open != 0 {
+        stock!(api::LVGL_BITMAP_FONT_CLOSE, fn(*mut u32) -> ())(s.font.as_mut_ptr());
+        s.font_open = 0;
+    }
+    if unsafe { ACTIVE_LOADER } == st {
+        unsafe { ACTIVE_LOADER = null_mut() };
+    }
+    stock!(api::APP_MEM_FREE, fn(*mut u8) -> ())(st as *mut u8);
+}
+
+unsafe fn handle_key(msg_data: *mut u8, ctx_slot: *mut *mut c_void) -> i32 {
+    if ctx_slot.is_null() {
+        return 0;
+    }
+    let st = unsafe { *ctx_slot } as *mut LoaderState;
+    if st.is_null() {
+        return 0;
+    }
+    let s = unsafe { &mut *st };
+    let key = msg_data as usize as u32;
+
+    if s.running_slot != 0xFF && !s.app_block.is_null() {
+        let entry: AppMain =
+            unsafe { transmute(((s.app_block as u32 + s.app_entry) | 1) as usize) };
+        let consumed = entry(&API_TABLE, s.app_root, api::MSG_VIEW_KEY, msg_data, &mut s.app_ctx);
+        if consumed != 0 {
+            return 0;
+        }
+        if key == api::KEY_POWER_SHORT_UP {
+            unsafe { stop_running_app(s) };
+            scan_app_slots(s);
+            build_launcher_ui(s);
+            stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
+        }
+        return 0;
+    }
+
+    if key == api::KEY_POWER_SHORT_UP {
+        stock!(api::VIEW_STACK_POP, fn() -> i32)();
+    }
+    0
+}
+
+fn slot_path(slot: u8) -> [u8; 18] {
+    let mut p = *b"/NOR:/WP1A00.BIN\0\0";
+    p[10] = b'0' + (slot / 10);
+    p[11] = b'0' + (slot % 10);
+    p
+}
+
+fn scan_app_slots(s: &mut LoaderState) {
+    let mut file: FsFile = [0; 0x2C];
+    let mut raw = [0u8; HEADER_SIZE];
+    for idx in 0..WP1_APP_SLOTS {
+        s.slots[idx].present = false;
+        s.slots[idx].slot = idx as u8;
+        let path = slot_path(idx as u8);
+        if fs_open(&mut file, &path, api::FS_O_READ) < 0 {
+            continue;
+        }
+        let ok = fs_read_exact(&mut file, &mut raw);
+        fs_close(&mut file);
+        if !ok {
+            continue;
+        }
+        if let Ok(hdr) = pkg::parse_header(&raw) {
+            if hdr.kind == KIND_APP
+                && hdr.abi == 1
+                && hdr.image_size > 0
+                && hdr.image_size <= api::WP1_APP_MAX_BYTES
+            {
+                s.slots[idx].present = true;
+                s.slots[idx].name = hdr.name;
+            }
+        }
+    }
+}
+
+fn build_launcher_ui(s: &mut LoaderState) {
+    if !s.launcher_root.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
+        s.launcher_root = null_mut();
+    }
+    let root = api_panel_create(
+        s.scr,
+        0,
+        0,
+        api::SCREEN_WIDTH as i32,
+        api::SCREEN_HEIGHT as i32,
+        BG_DEEP,
+        0,
+    );
+    s.launcher_root = root;
+    if root.is_null() {
+        return;
+    }
+
+    let (title_txt, title_col): (&[u8], u16) = if s.app_guard_tripped != 0 {
+        (b"APP CRASH GUARD\0", GUARD_RED)
+    } else {
+        (b"WP1 LOADER RAM\0", ACCENT_CYAN)
+    };
+    api_label_create(root, 12, 22, 386, 44, title_txt.as_ptr(), title_col, api::TEXT_ALIGN_CENTER);
+
+    // Live battery + slot count strip.
+    let mut bat = BatteryInfo { percent: 0, charging: 0, mv: 0 };
+    let _ = api_read_battery(&mut bat);
+    let mut count = 0u32;
+    for sl in &s.slots {
+        if sl.present {
+            count += 1;
+        }
+    }
+    let mut bw = BufWriter::new(&mut s.status_buf);
+    bw.str(b"BAT ");
+    bw.uint(bat.percent as u32);
+    bw.str(b"% ");
+    bw.uint(bat.mv as u32);
+    bw.str(b"mV  APPS ");
+    bw.uint(count);
+    bw.finish();
+    api_label_create(
+        root,
+        20,
+        74,
+        370,
+        38,
+        s.status_buf.as_ptr(),
+        TEXT_MUTED,
+        api::TEXT_ALIGN_CENTER,
+    );
+
+    // Render up to 4 clickable installed app rows (each 362x64).
+    let mut shown = 0usize;
+    let st_ptr = s as *mut LoaderState;
+    for idx in 0..WP1_APP_SLOTS {
+        if !s.slots[idx].present || shown >= 4 {
+            continue;
+        }
+        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
+        let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
+        let y = 122 + (shown as i32) * 74;
+        api_button_create(
+            root,
+            24,
+            y,
+            362,
+            64,
+            s.slots[idx].name.as_ptr(),
+            CARD_PANEL,
+            TEXT_WHITE,
+            on_app_row_click,
+            rc_ptr,
+        );
+        shown += 1;
+    }
+
+    if shown == 0 {
+        api_label_create(
+            root,
+            24,
+            180,
+            362,
+            80,
+            b"NO APPS IN /NOR:/\nWP1A00..15.BIN\0".as_ptr(),
+            TEXT_MUTED,
+            api::TEXT_ALIGN_CENTER,
+        );
+    }
+
+    // Bottom quick motor buzz button so launcher hardware verification works even with 0 apps.
+    api_button_create(
+        root,
+        55,
+        420,
+        300,
+        60,
+        b"BUZZ MOTOR\0".as_ptr(),
+        BTN_AMBER,
+        TEXT_DARK,
+        on_launcher_buzz_click,
+        null_mut(),
+    );
+}
+
+extern "C" fn on_launcher_buzz_click(_event: Obj) {
+    let _ = api_motor_buzz(220, 0);
+}
+
+extern "C" fn on_app_row_click(event: Obj) {
+    let rc_ptr = api_event_user_data(event) as *mut RowClick;
+    if rc_ptr.is_null() {
+        return;
+    }
+    let (loader_ptr, slot) = unsafe { ((*rc_ptr).loader, (*rc_ptr).slot) };
+    if loader_ptr.is_null() {
+        return;
+    }
+    unsafe { launch_app_slot(&mut *loader_ptr, slot) };
+}
+
+unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8) {
+    // App-level Crash Guard: if stale /NOR:/WP1APP.FLG exists, refuse launch and surface red alert.
+    if fs_exists(APP_GUARD_PATH) {
+        fs_unlink(APP_GUARD_PATH);
+        s.app_guard_tripped = 1;
+        build_launcher_ui(s);
+        stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
+        return;
+    }
+
+    let Ok((block, entry_off)) = load_app_ram(slot) else {
+        return;
+    };
+
+    if !s.launcher_root.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
+        s.launcher_root = null_mut();
+    }
+
+    let app_root = api_panel_create(
+        s.scr,
+        0,
+        0,
+        api::SCREEN_WIDTH as i32,
+        api::SCREEN_HEIGHT as i32,
+        BG_DEEP,
+        0,
+    );
+    s.app_root = app_root;
+    s.app_block = block;
+    s.app_entry = entry_off;
+    s.app_ctx = null_mut();
+    s.running_slot = slot;
+    s.app_guard_tripped = 0;
+
+    let armed = arm_app_guard();
+    let entry: AppMain = unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
+    let rc = entry(&API_TABLE, app_root, api::MSG_VIEW_LAYOUT, null_mut(), &mut s.app_ctx);
+    if armed {
+        fs_unlink(APP_GUARD_PATH);
+    }
+
+    if rc != 0 {
+        unsafe { stop_running_app(s) };
+        build_launcher_ui(s);
+    }
+    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
+}
+
+unsafe fn stop_running_app(s: &mut LoaderState) {
+    if s.running_slot != 0xFF && !s.app_block.is_null() {
+        let entry: AppMain =
+            unsafe { transmute(((s.app_block as u32 + s.app_entry) | 1) as usize) };
+        let _ = entry(&API_TABLE, s.app_root, api::MSG_VIEW_DELETE, null_mut(), &mut s.app_ctx);
+        unsafe { res_free(s.app_block) };
+    }
+    if !s.app_root.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.app_root);
+        s.app_root = null_mut();
+    }
+    s.app_block = null_mut();
+    s.app_entry = 0;
+    s.app_ctx = null_mut();
+    s.running_slot = 0xFF;
+    api_set_hr_enabled(0);
+}
+
+fn load_app_ram(slot: u8) -> Result<(*mut u8, u32), ()> {
+    let path = slot_path(slot);
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, &path, api::FS_O_READ) < 0 {
+        return Err(());
+    }
+    let res = load_open_app(&mut file);
+    fs_close(&mut file);
+    res
+}
+
+fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
+    let mut raw = [0u8; HEADER_SIZE];
+    if !fs_read_exact(file, &mut raw) {
+        return Err(());
+    }
+    let hdr = pkg::parse_header(&raw).map_err(|_| ())?;
+    if hdr.kind != KIND_APP
+        || hdr.abi != 1
+        || hdr.image_size == 0
+        || hdr.image_size > api::WP1_APP_MAX_BYTES
+        || hdr.entry >= hdr.image_size
+        || hdr.reloc_count > hdr.image_size / 4
+    {
+        return Err(());
+    }
+    let block = res_alloc(hdr.image_size);
+    if block.is_null() {
+        return Err(());
+    }
+    let image = unsafe { core::slice::from_raw_parts_mut(block, hdr.image_size as usize) };
+    if !fs_read_exact(file, image) {
+        unsafe { res_free(block) };
+        return Err(());
+    }
+    let mut crc = pkg::crc32(0, image);
+    let base = block as u32;
+    let mut scratch = [0u8; 256];
+    let mut left = 4 * hdr.reloc_count as usize;
+    let mut next = 0usize;
+    while left > 0 {
+        let take = left.min(scratch.len());
+        let chunk = &mut scratch[..take];
+        if !fs_read_exact(file, chunk) {
+            unsafe { res_free(block) };
+            return Err(());
+        }
+        crc = pkg::crc32(crc, chunk);
+        if pkg::relocate(image, base, chunk, &mut next).is_err() {
+            unsafe { res_free(block) };
+            return Err(());
+        }
+        left -= take;
+    }
+    if crc != hdr.body_crc {
+        unsafe { res_free(block) };
+        return Err(());
+    }
+    unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
+    Ok((block, hdr.entry))
+}
+
+fn arm_app_guard() -> bool {
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, APP_GUARD_PATH, api::FS_O_WRITE | api::FS_O_CREATE) < 0 {
+        return false;
+    }
+    let _ = fs_write(&mut file, b"WP1A");
+    let _ = fs_sync(&mut file);
+    fs_close(&mut file);
+    true
+}
+
+fn local_style(obj: Obj, prop: u32, val: u32) {
+    stock!(api::LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32) -> ())(obj, prop, val, 0);
+}
+
+fn res_alloc(size: u32) -> *mut u8 {
+    stock!(api::UI_MEM_RES_ALLOC, fn(u32) -> *mut u8)(size)
+}
+
+unsafe fn res_free(ptr: *mut u8) {
+    if !ptr.is_null() {
+        stock!(api::UI_MEM_RES_FREE, fn(*mut u8) -> ())(ptr);
+    }
+}
+
+fn fs_open(file: &mut FsFile, path: &[u8], flags: u8) -> i32 {
+    *file = [0; 0x2C];
+    stock!(api::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(file, path.as_ptr(), flags)
+}
+
+fn fs_close(file: &mut FsFile) {
+    let _ = stock!(api::FS_CLOSE, fn(*mut FsFile) -> i32)(file);
+}
+
+fn fs_read_exact(file: &mut FsFile, mut buf: &mut [u8]) -> bool {
+    let f = stock!(api::FS_READ, fn(*mut FsFile, *mut u8, usize) -> i32);
+    while !buf.is_empty() {
+        let n = f(file, buf.as_mut_ptr(), buf.len());
+        if n <= 0 {
+            return false;
+        }
+        buf = &mut buf[n as usize..];
+    }
+    true
+}
+
+fn fs_write(file: &mut FsFile, buf: &[u8]) -> i32 {
+    stock!(api::FS_WRITE, fn(*mut FsFile, *const u8, usize) -> i32)(file, buf.as_ptr(), buf.len())
+}
+
+fn fs_sync(file: &mut FsFile) -> i32 {
+    stock!(api::FS_SYNC, fn(*mut FsFile) -> i32)(file)
+}
+
+fn fs_unlink(path: &[u8]) {
+    let _ = stock!(api::FS_UNLINK, fn(*const u8) -> i32)(path.as_ptr());
+}
+
+fn fs_exists(path: &[u8]) -> bool {
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, path, api::FS_O_READ) >= 0 {
+        fs_close(&mut file);
+        true
+    } else {
+        false
+    }
+}
+
+struct BufWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> BufWriter<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+    fn byte(&mut self, b: u8) {
+        if self.pos + 1 < self.buf.len() {
+            self.buf[self.pos] = b;
+            self.pos += 1;
+        }
+    }
+    fn str(&mut self, s: &[u8]) {
+        for &b in s {
+            self.byte(b);
+        }
+    }
+    fn uint(&mut self, mut v: u32) {
+        let mut tmp = [0u8; 10];
+        let mut n = 0;
+        if v == 0 {
+            self.byte(b'0');
+            return;
+        }
+        while v > 0 && n < tmp.len() {
+            tmp[n] = b'0' + (v % 10) as u8;
+            v /= 10;
+            n += 1;
+        }
+        while n > 0 {
+            n -= 1;
+            self.byte(tmp[n]);
+        }
+    }
+    fn finish(&mut self) {
+        self.buf[self.pos] = 0;
     }
 }
 

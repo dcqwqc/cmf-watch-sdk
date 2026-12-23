@@ -26,7 +26,7 @@ NAME_BYTES = 23
 # every app (apps are model-free). A WP2 stub rejects any non-zero reserved byte, so it refuses a Watch 3 Pro
 # loader; the Watch 3 Pro stub requires its model there (wp2-core port.rs).
 MODEL_OFFSET = 0x38
-LOADER_MODELS = {"wp2": 0, "wp3": 2}
+LOADER_MODELS = {"wp2": 0, "wp3": 2, "wp1": 3}
 
 
 WIDGET, PAGE, FACE = 1, 2, 4  # app_features! flags (sdk cmf-wp2-app, wp2-core pkg.rs)

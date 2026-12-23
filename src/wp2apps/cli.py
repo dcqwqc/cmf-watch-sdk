@@ -14,7 +14,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths
+from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths, wp1
 
 
 def cmd_pack(args):
@@ -56,10 +56,30 @@ def cmd_order(args):
         out.write(data)
 
 
+def _wp1_stock_ota_path(override: Path | None = None) -> Path:
+    if override is not None:
+        return override
+    for cand in (
+        Path(os.environ["CMF_WP1_STOCK_OTA"]) if os.environ.get("CMF_WP1_STOCK_OTA") else None,
+        paths.ROOT.parent / "firmware/D395-11.0.0.57-stock-OTA.bin",
+        paths.cmf_watch_utils() / "dumps/binaries/wp1/11.0.0.57/stock-ota.bin",
+    ):
+        if cand is not None and cand.is_file() and cand.stat().st_size > 1 << 20:
+            return cand
+    raise FileNotFoundError("WP1 11.0.0.57 stock OTA not found; pass --stock-ota or set CMF_WP1_STOCK_OTA")
+
+
 def cmd_firmware(args):
     if args.motor_only and args.stub:
         raise ValueError("--motor-only takes no --stub")
     stub = args.stub.read_bytes() if args.stub else None
+    if args.model == "wp1":
+        if not stub or args.motor_only or args.motor != 1000:
+            raise ValueError("--model wp1 takes only --stub (target/wp1/wp1-stub.bin)")
+        stock_app = wp1.extract_app_wp1(_wp1_stock_ota_path(args.stock_ota).read_bytes())
+        with args.output.open("xb") as out:
+            out.write(firmware.patch_wp1(stock_app, stub))
+        return
     if args.model == "wp3":
         if not stub or args.motor_only or args.motor != 1000:
             raise ValueError("--model wp3 takes only --stub (target/wp3-stub.bin)")
@@ -79,6 +99,22 @@ def cmd_build(args):
 
 
 def cmd_ota_image(args):
+    if args.model == "wp1":
+        if args.empty_res_e:
+            raise ValueError("--empty-res-e does not apply to --model wp1")
+        stock_ota = _wp1_stock_ota_path(args.stock_ota).read_bytes()
+        app = args.app.read_bytes()
+        rebuilt = wp1.build_aota_wp1(
+            stock_ota,
+            app,
+            version_code=args.version_code,
+            temp_only=args.temp_only,
+        )
+        info = wp1.verify_aota_wp1(rebuilt)
+        with args.output.open("xb") as out:
+            out.write(rebuilt)
+        print(json.dumps(info, indent=2))
+        return
     wp3 = args.model == "wp3"
     name = paths.FIRMWARE_WP3 if wp3 else paths.FIRMWARE
     stock, app = paths.stock_app_wp3() if wp3 else paths.stock_app(), args.app.read_bytes()
@@ -457,8 +493,9 @@ def parser():
     order.set_defaults(handler=cmd_order)
     fw = commands.add_parser("firmware", help="Patch the stock app.bin (heap reservation, stub, motor strength, weak vibration level)")
     fw.add_argument("--stub", type=Path)
-    fw.add_argument("--model", choices=("wp2", "wp3"), default="wp2",
-                    help="wp3: Watch 3 Pro 1.0.1.77, only the boot watch face guard stub (firmwares/fmc/wp3-stub)")
+    fw.add_argument("--model", choices=("wp1", "wp2", "wp3"), default="wp2",
+                    help="wp1: Watch Pro 1 D395 11.0.0.57; wp3: Watch 3 Pro 1.0.1.77")
+    fw.add_argument("--stock-ota", type=Path, help="with --model wp1: path to stock D395 11.0.0.57 OTA archive")
     fw.add_argument("--motor", type=int, default=1000, metavar="PERMILLE",
                     help="stock vibrations at this share of their strength (default 1000: stock)")
     fw.add_argument("--weak", type=int, default=350, metavar="PERMILLE",
@@ -480,7 +517,8 @@ def parser():
     bld.set_defaults(handler=cmd_build)
     ota = commands.add_parser("ota-image", help="Full stock firmware image carrying a patched app.bin")
     ota.add_argument("--app", type=Path, required=True)
-    ota.add_argument("--model", choices=("wp2", "wp3"), default="wp2", help="wp3: Watch 3 Pro 1.0.1.77")
+    ota.add_argument("--model", choices=("wp1", "wp2", "wp3"), default="wp2", help="wp1: Watch Pro 1 D395 11.0.0.57; wp3: Watch 3 Pro 1.0.1.77")
+    ota.add_argument("--stock-ota", type=Path, help="with --model wp1: path to stock D395 11.0.0.57 OTA archive")
     ota.add_argument("--output", type=Path, required=True)
     ota.add_argument("--version-code", type=lambda v: int(v, 0), metavar="N",
                      help="ota.xml version_code (stock 0x10000)")
@@ -587,7 +625,92 @@ def parser():
     scan.add_argument("--timeout", type=float, default=5.0)
     scan.add_argument("--show-address", action="store_true")
     scan.set_defaults(handler=cmd_scan)
+    wp1_cmd = commands.add_parser("wp1", help="Watch Pro 1 (D395 / 11.0.0.57) BLE channel commands (0x90A0..=0x90A4)")
+    wp1_actions = wp1_cmd.add_subparsers(dest="action", required=True)
+    for name, help_ in (
+        ("audit", "Run anti-brick safety audit on a WP1 AOTA firmware image (offline)"),
+        ("revert-image", "Build a verified higher-version 100% stock 11.0.0.57 rollback AOTA (offline)"),
+        ("info", "Read WP1 telemetry (battery, accel, HR, installed slots)"),
+        ("push", "Upload a .wp2app loader (slot L) or app (slot 0..15) to /NOR:/"),
+        ("delete", "Delete a slot (0..15 or L) from /NOR:/"),
+        ("clear-guards", "Clear stale /NOR:/WP1BOOT.FLG and /NOR:/WP1APP.FLG Crash Guard markers"),
+        ("motor", "Pulse the WP1 vibration motor"),
+        ("open", "Open WP1 Custom Apps view (0x00F0)"),
+    ):
+        sub = wp1_actions.add_parser(name, help=help_)
+        if name == "audit":
+            sub.add_argument("image", type=Path)
+            sub.add_argument("--stock-ota", type=Path)
+        elif name == "revert-image":
+            sub.add_argument("--output", type=Path, required=True)
+            sub.add_argument("--stock-ota", type=Path)
+            sub.add_argument("--version-code", type=lambda v: int(v, 0), default=0x100FF)
+        else:
+            sub.add_argument("--address", required=True, help="BLE MAC/UUID of the paired WP1 running wp1-stub v3")
+        if name == "push":
+            sub.add_argument("package", type=Path)
+            sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
+        if name == "delete":
+            sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
+        if name == "motor":
+            sub.add_argument("--strength", type=int, default=220)
+            sub.add_argument("--pattern", type=int, default=0)
+        sub.set_defaults(handler=cmd_wp1_ble)
     return top
+
+
+def cmd_wp1_ble(args):
+    if args.action == "audit":
+        stock_ota = _wp1_stock_ota_path(args.stock_ota).read_bytes()
+        report = wp1.audit_aota_wp1(args.image.read_bytes(), stock_ota)
+        print(json.dumps(report, indent=2))
+        return
+    if args.action == "revert-image":
+        stock_ota = _wp1_stock_ota_path(args.stock_ota).read_bytes()
+        rebuilt = wp1.build_stock_revert_aota_wp1(stock_ota, version_code=args.version_code)
+        report = wp1.audit_aota_wp1(rebuilt, stock_ota)
+        with args.output.open("xb") as out:
+            out.write(rebuilt)
+        print(json.dumps(report, indent=2))
+        return
+
+    async def run():
+        async with blegatt.BleGatt(args.address) as gatt:
+            client = wp1.Wp1BleClient(gatt)
+            await client.attach()
+            if args.action == "info":
+                info = await client.info()
+                print(json.dumps({
+                    "abi": f"{info.abi_major}.{info.abi_minor}",
+                    "battery_percent": info.battery_percent,
+                    "charging": info.charging,
+                    "battery_mv": info.battery_mv,
+                    "hr_enabled": info.hr_enabled,
+                    "loader_present": info.loader_present,
+                    "slot_mask": f"{info.slot_mask:#06x}",
+                    "installed_slots": info.installed_slots,
+                    "accel_xyz": [round(v, 3) for v in info.accel_xyz],
+                    "hr_bpm": info.hr_bpm,
+                    "hr_valid": info.hr_valid,
+                }, indent=2))
+            elif args.action == "push":
+                slot = wp1.SLOT_LOADER if args.slot == "L" else int(args.slot)
+                await client.push(slot, args.package.read_bytes())
+                print(f"pushed {args.package.name} to slot {args.slot}")
+            elif args.action == "delete":
+                slot = wp1.SLOT_LOADER if args.slot == "L" else int(args.slot)
+                await client.delete(slot)
+                print(f"deleted slot {args.slot}")
+            elif args.action == "clear-guards":
+                await client.clear_guards()
+                print("cleared WP1 Crash Guard flags")
+            elif args.action == "motor":
+                await client.motor(args.strength, args.pattern)
+                print(f"motor buzz strength={args.strength} pattern={args.pattern}")
+            elif args.action == "open":
+                await client.open_apps()
+                print("opened WP1 Custom Apps view (0x00F0)")
+    asyncio.run(run())
 
 
 def main(argv=None):

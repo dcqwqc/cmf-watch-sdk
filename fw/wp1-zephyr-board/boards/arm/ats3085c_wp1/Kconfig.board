@@ -1,0 +1,5 @@
+config BOARD_ATS3085C_WP1
+	bool "CMF Watch Pro 1 (D395 / ATS3085C)"
+	depends on SOC_SERIES_LEOPARD
+	select CPU_CORTEX_M4
+	select CPU_HAS_FPU

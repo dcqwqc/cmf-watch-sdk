@@ -1,0 +1,522 @@
+"""Watch Pro 1 (D395 / ATS3085C / 11.0.0.57) AOTA packager and wireless BLE host client.
+
+Clean-room MIT implementation:
+  - AOTA container build/extract/verify for uncompressed nested WP1 firmware images, preserving
+    all stock resource partitions and the trailing 1,242,696-byte AGPS region.
+  - Host BLE protocol client for fw/wp1-stub v3 custom opcodes (0x90A0..=0x90A4) over 0000fff2/fff1.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+import hashlib
+import re
+import struct
+import zlib
+
+from . import firmware, link, package
+
+# --- WP1 AOTA container constants ---
+AOTA_MAGIC = b"AOTA"
+AOTA_HDR_SIZE = 0x400
+AOTA_DIR_OFF = 0x200
+AOTA_ENTRY = struct.Struct("<16sIIII")
+AOTA_ALIGN = 0x200
+WP1_STOCK_OTA_SHA256 = "0ae464afecb3aa125724b2dfa37fa4a93aa8fc54c06b7be313024d713523362f"
+
+# --- WP1 BLE custom channel constants (fw/wp1-stub/src/ble.rs) ---
+CMD_INFO = 0x90A0
+CMD_PUSH = 0x90A1
+CMD_DELETE = 0x90A2
+CMD_MOTOR = 0x90A3
+CMD_OPEN = 0x90A4
+
+SLOT_LOADER = 0xFF
+SLOT_CLEAR_GUARDS = 0xFE
+MAX_CHUNK = 240
+
+INFO_STRUCT = struct.Struct("<4sBBBBHBBHBBfffBBH")
+
+
+@dataclass(frozen=True)
+class AotaEntry:
+    name: str
+    offset: int
+    size: int
+    reserved: int
+    crc32: int
+
+
+@dataclass(frozen=True)
+class Wp1Info:
+    abi_major: int
+    abi_minor: int
+    battery_percent: int
+    charging: bool
+    battery_mv: int
+    hr_enabled: bool
+    loader_present: bool
+    slot_mask: int
+    accel_xyz: tuple[float, float, float]
+    hr_bpm: int
+    hr_valid: int
+
+    @property
+    def installed_slots(self) -> list[int]:
+        return [i for i in range(16) if (self.slot_mask >> i) & 1]
+
+
+def _align_up(value: int, step: int = AOTA_ALIGN) -> int:
+    return (value + step - 1) & ~(step - 1)
+
+
+def parse_aota(data: bytes) -> tuple[bytes, int, int, list[AotaEntry]]:
+    """Parses an AOTA container and validates header, data, and per-entry CRC32 checksums."""
+    if len(data) < AOTA_HDR_SIZE or data[:4] != AOTA_MAGIC:
+        raise ValueError("not an AOTA image")
+    hdr_crc, _ver, hdr_size, count, _r0, dir_off, data_off, data_end, data_crc = struct.unpack_from(
+        "<IHHHHHHII", data, 4
+    )
+    if hdr_size != AOTA_HDR_SIZE or dir_off != AOTA_DIR_OFF or data_off < AOTA_HDR_SIZE:
+        raise ValueError(f"unexpected AOTA header geometry ({hdr_size:#x}, {dir_off:#x}, {data_off:#x})")
+    if data_end > len(data) or data_end < data_off:
+        raise ValueError(f"AOTA data_end {data_end:#x} out of bounds ({len(data):#x})")
+    if zlib.crc32(data[8:AOTA_HDR_SIZE]) != hdr_crc:
+        raise ValueError("AOTA header CRC32 mismatch")
+    if zlib.crc32(data[data_off:data_end]) != data_crc:
+        raise ValueError("AOTA data CRC32 mismatch")
+
+    entries: list[AotaEntry] = []
+    for i in range(count):
+        raw_name, off, size, res, crc = AOTA_ENTRY.unpack_from(data, dir_off + i * AOTA_ENTRY.size)
+        name = raw_name.split(b"\x00", 1)[0].decode("ascii")
+        if off < data_off or off + size > data_end:
+            raise ValueError(f"AOTA entry {name!r} out of bounds")
+        if zlib.crc32(data[off:off + size]) != crc:
+            raise ValueError(f"AOTA entry {name!r} CRC32 mismatch")
+        entries.append(AotaEntry(name, off, size, res, crc))
+    return bytes(data[:AOTA_HDR_SIZE]), data_off, data_end, entries
+
+
+def _pack_aota(template_hdr: bytes, items: list[tuple[str, bytes, int]], *, second_offset: int | None = None) -> bytes:
+    """Packs an AOTA container from a stock 0x400-byte header template and (name, payload, reserved) tuples."""
+    hdr = bytearray(template_hdr)
+    data_off = struct.unpack_from("<H", hdr, 0x12)[0]
+    out = bytearray(hdr)
+    if len(out) < data_off:
+        out += bytes(data_off - len(out))
+
+    # Clear directory area before writing fresh entries.
+    out[AOTA_DIR_OFF:AOTA_HDR_SIZE] = bytes(AOTA_HDR_SIZE - AOTA_DIR_OFF)
+    struct.pack_into("<H", out, 0x0C, len(items))
+
+    for idx, (name, payload, reserved) in enumerate(items):
+        if idx == 1 and second_offset is not None and len(out) < second_offset:
+            out += bytes(second_offset - len(out))
+        else:
+            pad = _align_up(len(out)) - len(out)
+            if pad:
+                out += bytes(pad)
+        off = len(out)
+        out += payload
+        crc = zlib.crc32(payload)
+        encoded = name.encode("ascii")
+        if len(encoded) > 16:
+            raise ValueError(f"AOTA entry name too long: {name!r}")
+        AOTA_ENTRY.pack_into(
+            out,
+            AOTA_DIR_OFF + idx * AOTA_ENTRY.size,
+            encoded.ljust(16, b"\x00"),
+            off,
+            len(payload),
+            reserved,
+            crc,
+        )
+
+    pad_end = _align_up(len(out)) - len(out)
+    if pad_end:
+        out += bytes(pad_end)
+    data_end = len(out)
+    struct.pack_into("<I", out, 0x14, data_end)
+    struct.pack_into("<I", out, 0x18, zlib.crc32(out[data_off:data_end]))
+    struct.pack_into("<I", out, 0x04, zlib.crc32(out[8:AOTA_HDR_SIZE]))
+    return bytes(out)
+
+
+def _xml_set(xml: str, file_name: str | None = None, **fields: int) -> str:
+    """Updates `<tag>0x...</tag>` values in WP1 ota.xml (matching stock hex formatting)."""
+    if file_name is not None:
+        blocks = [
+            m for m in re.finditer(r"<partition>.*?</partition>", xml, re.S)
+            if f"<file_name>{file_name}</file_name>" in m.group()
+        ]
+        if len(blocks) != 1:
+            raise ValueError(f"ota.xml has {len(blocks)} partition(s) named {file_name!r}")
+        a, b = blocks[0].span()
+        return xml[:a] + _xml_set(xml[a:b], **fields) + xml[b:]
+    for tag, value in fields.items():
+        xml, n = re.subn(rf"<{tag}>[^<]*</{tag}>", f"<{tag}>{value:#x}</{tag}>", xml)
+        if n != 1:
+            raise ValueError(f"ota.xml has {n} <{tag}> tags")
+    return xml
+
+
+def extract_app_wp1(ota_bytes: bytes) -> bytes:
+    """Extracts and CRC-verifies nested app.bin from a WP1 AOTA image."""
+    _, _, _, outer_entries = parse_aota(ota_bytes)
+    temp_e = next((e for e in outer_entries if e.name == "TEMP.bin"), None)
+    if temp_e is None:
+        raise ValueError("WP1 AOTA missing TEMP.bin")
+    temp_bytes = ota_bytes[temp_e.offset:temp_e.offset + temp_e.size]
+    _, _, _, inner_entries = parse_aota(temp_bytes)
+    app_e = next((e for e in inner_entries if e.name == "app.bin"), None)
+    if app_e is None:
+        raise ValueError("WP1 TEMP.bin missing app.bin")
+    return temp_bytes[app_e.offset:app_e.offset + app_e.size]
+
+
+def verify_aota_wp1(ota_bytes: bytes) -> dict[str, object]:
+    """Verifies outer AOTA, nested TEMP.bin AOTA, XML checksums, ACTH app.bin, and AGPS trailer."""
+    _, _, data_end, outer_entries = parse_aota(ota_bytes)
+    outer_map = {e.name: e for e in outer_entries}
+    outer_xml = ota_bytes[outer_map["ota.xml"].offset:outer_map["ota.xml"].offset + outer_map["ota.xml"].size].decode()
+    temp_e = outer_map["TEMP.bin"]
+    temp_bytes = ota_bytes[temp_e.offset:temp_e.offset + temp_e.size]
+    _, _, _, inner_entries = parse_aota(temp_bytes)
+    inner_map = {e.name: e for e in inner_entries}
+    inner_xml = temp_bytes[inner_map["ota.xml"].offset:inner_map["ota.xml"].offset + inner_map["ota.xml"].size].decode()
+    app_e = inner_map["app.bin"]
+    app_bytes = temp_bytes[app_e.offset:app_e.offset + app_e.size]
+    firmware.check_acth(app_bytes, max_len=firmware.WP1_NOR_APP_SIZE)
+
+    # Confirm XML checksum & file_size match actual payloads for TEMP.bin and app.bin.
+    for xml_text, name, payload in ((outer_xml, "TEMP.bin", temp_bytes), (inner_xml, "app.bin", app_bytes)):
+        m = re.search(
+            rf"<partition>(?:(?!</partition>).)*<file_name>{re.escape(name)}</file_name>.*?</partition>",
+            xml_text,
+            re.S,
+        )
+        if not m:
+            raise ValueError(f"ota.xml missing partition block for {name}")
+        sz_m = re.search(r"<file_size>([^<]+)</file_size>", m.group())
+        crc_m = re.search(r"<checksum>([^<]+)</checksum>", m.group())
+        if not sz_m or not crc_m:
+            raise ValueError(f"ota.xml incomplete metadata for {name}")
+        if int(sz_m.group(1), 0) != len(payload):
+            raise ValueError(f"ota.xml file_size mismatch for {name}")
+        if int(crc_m.group(1), 0) != zlib.crc32(payload):
+            raise ValueError(f"ota.xml checksum mismatch for {name}")
+
+    agps_bytes = len(ota_bytes) - data_end
+    return {
+        "outer_entries": [e.name for e in outer_entries],
+        "inner_entries": [e.name for e in inner_entries],
+        "temp_size": len(temp_bytes),
+        "app_size": len(app_bytes),
+        "app_sha256": hashlib.sha256(app_bytes).hexdigest(),
+        "agps_bytes": agps_bytes,
+        "total_bytes": len(ota_bytes),
+    }
+
+
+def build_aota_wp1(
+    stock_ota: bytes,
+    app_bytes: bytes,
+    *,
+    version_code: int | None = None,
+    temp_only: bool = False,
+) -> bytes:
+    """Rebuilds a WP1 11.0.0.57 AOTA image with `app_bytes`, updating nested XML/CRCs and preserving AGPS."""
+    firmware.check_acth(app_bytes, max_len=firmware.WP1_NOR_APP_SIZE)
+    outer_hdr, _, outer_data_end, outer_entries = parse_aota(stock_ota)
+    agps_trailer = stock_ota[outer_data_end:]
+    outer_map = {e.name: e for e in outer_entries}
+
+    # Rebuild inner TEMP.bin (uncompressed AOTA: ota.xml, app.bin, sdfs.bin).
+    temp_e = outer_map["TEMP.bin"]
+    temp_stock = stock_ota[temp_e.offset:temp_e.offset + temp_e.size]
+    inner_hdr, _, _, inner_entries = parse_aota(temp_stock)
+    inner_items: list[tuple[str, bytes, int]] = []
+    inner_second_off = inner_entries[1].offset if len(inner_entries) > 1 else None
+    for e in inner_entries:
+        if e.name == "ota.xml":
+            xml = temp_stock[e.offset:e.offset + e.size].decode("utf-8")
+            xml = _xml_set(xml, "app.bin", file_size=len(app_bytes), checksum=zlib.crc32(app_bytes))
+            if version_code is not None:
+                xml = _xml_set(xml, version_code=version_code)
+            inner_items.append((e.name, xml.encode("utf-8"), e.reserved))
+        elif e.name == "app.bin":
+            inner_items.append((e.name, app_bytes, e.reserved))
+        else:
+            inner_items.append((e.name, temp_stock[e.offset:e.offset + e.size], e.reserved))
+    new_temp = _pack_aota(inner_hdr, inner_items, second_offset=inner_second_off)
+
+    # Rebuild outer AOTA.
+    outer_second_off = outer_entries[1].offset if len(outer_entries) > 1 else None
+    outer_items: list[tuple[str, bytes, int]] = []
+    for e in outer_entries:
+        if e.name == "ota.xml":
+            xml = stock_ota[e.offset:e.offset + e.size].decode("utf-8")
+            xml = _xml_set(xml, "TEMP.bin", file_size=len(new_temp), checksum=zlib.crc32(new_temp))
+            if version_code is not None:
+                xml = _xml_set(xml, version_code=version_code)
+            if temp_only:
+                xml = firmware.ota_xml_only(xml, "TEMP.bin")
+            outer_items.append((e.name, xml.encode("utf-8"), e.reserved))
+        elif e.name == "TEMP.bin":
+            outer_items.append((e.name, new_temp, e.reserved))
+        elif not temp_only:
+            outer_items.append((e.name, stock_ota[e.offset:e.offset + e.size], e.reserved))
+
+    rebuilt = _pack_aota(outer_hdr, outer_items, second_offset=outer_second_off)
+    if not temp_only:
+        rebuilt += agps_trailer
+    verify_aota_wp1(rebuilt)
+    return rebuilt
+
+
+# Critical stock views whose 24-byte descriptors must stay untouched in any daily-driver WP1 build.
+CRITICAL_RECOVERY_VIEWS = (
+    (0x000F, "ota_view"),
+    (0x0072, "ota_success_view"),
+    (0x0073, "ota_fail_view_"),
+    (0x0010, "clock"),
+    (0x0031, "watch_setlist"),
+)
+
+
+def build_stock_revert_aota_wp1(stock_ota: bytes, *, version_code: int = 0x100FF) -> bytes:
+    """Builds a 100% unmodified stock 11.0.0.57 AOTA with bumped version_code for BLE rollback."""
+    if hashlib.sha256(stock_ota).hexdigest() != WP1_STOCK_OTA_SHA256:
+        raise ValueError("stock_ota SHA-256 does not match verified D395 11.0.0.57 archive")
+    if version_code <= 0x10000:
+        raise ValueError("revert version_code must exceed stock 0x10000")
+    stock_app = extract_app_wp1(stock_ota)
+    return build_aota_wp1(stock_ota, stock_app, version_code=version_code)
+
+
+def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
+    """Runs strict anti-brick safety checks comparing a candidate WP1 AOTA against verified stock 11.0.0.57."""
+    if hashlib.sha256(stock_ota).hexdigest() != WP1_STOCK_OTA_SHA256:
+        raise ValueError("stock_ota SHA-256 mismatch")
+
+    info = verify_aota_wp1(ota_bytes)
+    _, _, stock_data_end, stock_outer = parse_aota(stock_ota)
+    _, _, cand_data_end, cand_outer = parse_aota(ota_bytes)
+    stock_map = {e.name: e for e in stock_outer}
+    cand_map = {e.name: e for e in cand_outer}
+
+    # 1. All stock resource partitions + AGPS trailer must be byte-for-byte identical.
+    for part in ("res.bin", "fonts.bin", "res_b.bin", "sdfs_k.bin"):
+        if part not in cand_map:
+            raise ValueError(f"candidate AOTA missing stock resource partition {part}")
+        s_raw = stock_ota[stock_map[part].offset:stock_map[part].offset + stock_map[part].size]
+        c_raw = ota_bytes[cand_map[part].offset:cand_map[part].offset + cand_map[part].size]
+        if s_raw != c_raw:
+            raise ValueError(f"resource partition {part} differs from stock 11.0.0.57")
+    if ota_bytes[cand_data_end:] != stock_ota[stock_data_end:]:
+        raise ValueError("AGPS trailer differs from stock 11.0.0.57")
+
+    # 2. Inner sdfs.bin must be byte-for-byte identical.
+    s_temp = stock_ota[stock_map["TEMP.bin"].offset:stock_map["TEMP.bin"].offset + stock_map["TEMP.bin"].size]
+    c_temp = ota_bytes[cand_map["TEMP.bin"].offset:cand_map["TEMP.bin"].offset + cand_map["TEMP.bin"].size]
+    _, _, _, s_inner = parse_aota(s_temp)
+    _, _, _, c_inner = parse_aota(c_temp)
+    s_imap = {e.name: e for e in s_inner}
+    c_imap = {e.name: e for e in c_inner}
+    s_sdfs = s_temp[s_imap["sdfs.bin"].offset:s_imap["sdfs.bin"].offset + s_imap["sdfs.bin"].size]
+    c_sdfs = c_temp[c_imap["sdfs.bin"].offset:c_imap["sdfs.bin"].offset + c_imap["sdfs.bin"].size]
+    if s_sdfs != c_sdfs:
+        raise ValueError("nested sdfs.bin differs from stock 11.0.0.57")
+
+    # 3. Reset vector & Cortex-M4 vector table (0x200..0x400) must be byte-for-byte identical.
+    stock_app = extract_app_wp1(stock_ota)
+    cand_app = extract_app_wp1(ota_bytes)
+    if cand_app[0x200:0x400] != stock_app[0x200:0x400]:
+        raise ValueError("Cortex-M4 vector table (0x200..0x400) modified")
+
+    # 4. Only the exact allowlisted sites before WP1_STUB_OFFSET may differ from stock.
+    is_stock_revert = cand_app == stock_app
+    changed_stock_bytes = 0
+    if not is_stock_revert:
+        if len(cand_app) <= firmware.WP1_STUB_OFFSET or len(cand_app) > firmware.WP1_NOR_APP_SIZE:
+            raise ValueError(f"patched app.bin size {len(cand_app):#x} outside safe stub bounds")
+        ranges = firmware.changed_ranges(
+            stock_app[0x200:firmware.WP1_STUB_OFFSET],
+            cand_app[0x200:firmware.WP1_STUB_OFFSET],
+            gap=2,
+        )
+        ble_rel = firmware.WP1_BLE_CALL - firmware.APP_VBASE - 0x200
+        vt_rel = firmware.WP1_VIEW_START_LITERALS[0] - firmware.APP_VBASE - 0x200
+        allowed = ([(vt_rel, vt_rel + 7)], [(ble_rel, ble_rel + 4), (vt_rel, vt_rel + 7)])
+        if ranges not in allowed:
+            raise ValueError(f"unexpected stock byte changes before stub: {ranges}")
+        changed_stock_bytes = sum(b - a for a, b in ranges)
+
+        # 5. Verify all critical OTA/clock/settings views remain intact in the relocated view table.
+        vt_start = struct.unpack_from("<I", cand_app, firmware.WP1_VIEW_START_LITERALS[0] - firmware.APP_VBASE)[0]
+        vt_end = struct.unpack_from("<I", cand_app, firmware.WP1_VIEW_END_LITERALS[0] - firmware.APP_VBASE)[0]
+        stock_records: dict[int, bytes] = {}
+        for off in range(firmware.WP1_VIEW_TABLE - firmware.APP_VBASE, firmware.WP1_VIEW_TABLE_END - firmware.APP_VBASE, firmware.VIEW_RECORD.size):
+            rec = stock_app[off:off + firmware.VIEW_RECORD.size]
+            vid = struct.unpack_from("<H", rec, 16)[0]
+            stock_records[vid] = rec
+        cand_records: dict[int, bytes] = {}
+        for off in range(vt_start - firmware.APP_VBASE, vt_end - firmware.APP_VBASE, firmware.VIEW_RECORD.size):
+            rec = cand_app[off:off + firmware.VIEW_RECORD.size]
+            vid = struct.unpack_from("<H", rec, 16)[0]
+            cand_records[vid] = rec
+        for vid, label in CRITICAL_RECOVERY_VIEWS:
+            if cand_records.get(vid) != stock_records.get(vid):
+                raise ValueError(f"critical recovery view {label} ({vid:#06x}) altered in relocated table")
+        if firmware.WP1_VIEW_ID not in cand_records:
+            raise ValueError(f"custom view {firmware.WP1_VIEW_ID:#06x} missing from relocated view table")
+
+    outer_xml = ota_bytes[cand_map["ota.xml"].offset:cand_map["ota.xml"].offset + cand_map["ota.xml"].size].decode()
+    vm = re.search(r"<version_code>([^<]+)</version_code>", outer_xml)
+    version_code = int(vm.group(1), 0) if vm else 0
+
+    return {
+        **info,
+        "safe_audit_passed": True,
+        "mode": "stock_revert" if is_stock_revert else "wp1_stub_patched",
+        "version_code": f"{version_code:#x}",
+        "changed_stock_bytes": changed_stock_bytes,
+        "critical_views_intact": [name for _, name in CRITICAL_RECOVERY_VIEWS],
+        "resources_and_agps_identical_to_stock": True,
+    }
+
+
+# --- WP1 BLE wire protocol & host client ---
+
+
+def frame_wp1(cmd_id: int, payload: bytes = b"", seq: int = 1) -> bytes:
+    """Encodes an 11-byte 0xF5 big-endian WP1 BLE frame for fw/wp1-stub v3 (0x90A0..=0x90A4)."""
+    return link.HEADER.pack(link.HEAD, len(payload), link.SYSTEM, seq, 1, cmd_id) + payload
+
+
+def parse_info(raw: bytes) -> Wp1Info:
+    """Decodes the 32-byte WP1B reply from CMD_INFO (0x90A0)."""
+    if len(raw) < INFO_STRUCT.size:
+        raise ValueError(f"WP1 INFO reply too short ({len(raw)} bytes)")
+    (
+        magic,
+        abi_maj,
+        abi_min,
+        bat_pct,
+        chg,
+        bat_mv,
+        hr_on,
+        loader_ok,
+        slot_mask,
+        _r0,
+        _r1,
+        ax,
+        ay,
+        az,
+        hr_bpm,
+        _r2,
+        hr_valid,
+    ) = INFO_STRUCT.unpack_from(raw)
+    if magic != b"WP1B":
+        raise ValueError(f"unexpected WP1 INFO magic {magic!r}")
+    return Wp1Info(
+        abi_major=abi_maj,
+        abi_minor=abi_min,
+        battery_percent=bat_pct,
+        charging=bool(chg),
+        battery_mv=bat_mv,
+        hr_enabled=bool(hr_on),
+        loader_present=bool(loader_ok),
+        slot_mask=slot_mask,
+        accel_xyz=(ax, ay, az),
+        hr_bpm=hr_bpm,
+        hr_valid=hr_valid,
+    )
+
+
+def parse_status(raw: bytes) -> int:
+    """Decodes the 4-byte 'WP1' + i8 status reply from CMD_PUSH / CMD_DELETE / CMD_MOTOR / CMD_OPEN."""
+    if len(raw) < 4 or raw[:3] != b"WP1":
+        raise ValueError(f"unexpected WP1 status reply {raw!r}")
+    status = struct.unpack_from("<b", raw, 3)[0]
+    if status != 0:
+        raise ValueError(f"WP1 watch returned error status {status}")
+    return status
+
+
+def build_push_chunks(slot: int, data: bytes, chunk_size: int = MAX_CHUNK) -> Iterator[bytes]:
+    """Splits a package into CMD_PUSH payloads: [slot, flags, u32 offset_le, data...]."""
+    if slot != SLOT_LOADER and not 0 <= slot < 16:
+        raise ValueError(f"invalid WP1 slot {slot:#x}")
+    if not 1 <= chunk_size <= MAX_CHUNK:
+        raise ValueError(f"chunk_size must be 1..{MAX_CHUNK}")
+    if not data:
+        yield struct.pack("<BBI", slot, 3, 0)
+        return
+    total = len(data)
+    for off in range(0, total, chunk_size):
+        chunk = data[off:off + chunk_size]
+        flags = 0
+        if off == 0:
+            flags |= 1  # truncate/start
+        if off + len(chunk) >= total:
+            flags |= 2  # fs_sync on final chunk
+        yield struct.pack("<BBI", slot, flags, off) + chunk
+
+
+class Wp1BleClient:
+    """Async BLE client for WP1 stub v3 over stock GATT 0000fff2 (write) / 0000fff1 (notify)."""
+
+    def __init__(self, gatt):
+        self.gatt = gatt
+        self.parser = link.Parser()
+        self.replies = None
+        self._seq = 0
+
+    async def attach(self) -> None:
+        import asyncio
+        self.replies = asyncio.Queue()
+        await self.gatt.subscribe(link.CMD_N, lambda data: [self.replies.put_nowait(f) for f in self.parser.feed(data)])
+        await self.gatt.subscribe(link.DATA_N, lambda _data: None)
+        await asyncio.sleep(0.4)
+
+    async def _request(self, cmd_id: int, payload: bytes = b"", timeout: float = 6.0) -> bytes:
+        import asyncio
+        assert self.replies is not None
+        self._seq = (self._seq + 1) & 0xFFFF or 1
+        pkt = frame_wp1(cmd_id, payload, seq=self._seq)
+        await self.gatt.write(link.CMD_W, pkt, response=False)
+        async with asyncio.timeout(timeout):
+            while True:
+                c1, c2, body = await self.replies.get()
+                if c1 == link.SYSTEM and c2 == cmd_id:
+                    return body
+
+    async def info(self) -> Wp1Info:
+        return parse_info(await self._request(CMD_INFO))
+
+    async def push(self, slot: int, data: bytes, *, validate_package: bool = True) -> None:
+        if validate_package:
+            pkg = package.parse(data)
+            if slot == SLOT_LOADER and (pkg.kind != package.KIND_LOADER or pkg.model != "wp1"):
+                raise ValueError("slot 0xFF requires a WP1 loader package (model=wp1)")
+            if slot != SLOT_LOADER and pkg.kind != package.KIND_APP:
+                raise ValueError(f"slot {slot} requires an app package (KIND_APP)")
+        for payload in build_push_chunks(slot, data):
+            parse_status(await self._request(CMD_PUSH, payload))
+
+    async def delete(self, slot: int) -> None:
+        parse_status(await self._request(CMD_DELETE, bytes([slot])))
+
+    async def clear_guards(self) -> None:
+        parse_status(await self._request(CMD_DELETE, bytes([SLOT_CLEAR_GUARDS])))
+
+    async def motor(self, strength: int = 220, pattern: int = 0) -> None:
+        if not 0 <= strength <= 255:
+            raise ValueError("strength must be 0..255")
+        parse_status(await self._request(CMD_MOTOR, bytes([strength, pattern & 0xFF])))
+
+    async def open_apps(self) -> None:
+        parse_status(await self._request(CMD_OPEN))

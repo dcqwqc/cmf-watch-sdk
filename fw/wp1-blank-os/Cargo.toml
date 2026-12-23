@@ -1,0 +1,11 @@
+[package]
+name = "wp1-blank-os"
+description = "Stage 6 standalone zero-OEM bare-metal ATS3085C blank-canvas kernel proof-of-life (ACTH + Cortex-M4F + UART0)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "wp1-blank-os"
+test = false
+bench = false
