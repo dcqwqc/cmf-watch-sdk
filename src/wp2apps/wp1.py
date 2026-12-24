@@ -331,48 +331,63 @@ def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
     if s_sdfs != c_sdfs:
         raise ValueError("nested sdfs.bin differs from stock 11.0.0.57")
 
-    # 3. Reset vector & Cortex-M4 vector table (0x200..0x400) must be byte-for-byte identical.
+    # 3. Reset vector & Cortex-M4 vector table (0x200..0x340, 80 entries) must be byte-for-byte identical.
     stock_app = extract_app_wp1(stock_ota)
     cand_app = extract_app_wp1(ota_bytes)
-    if cand_app[0x200:0x400] != stock_app[0x200:0x400]:
-        raise ValueError("Cortex-M4 vector table (0x200..0x400) modified")
+    if cand_app[0x200:firmware.WP1_STUB_OFFSET] != stock_app[0x200:firmware.WP1_STUB_OFFSET]:
+        raise ValueError("Cortex-M4 vector table (0x200..0x340) modified")
 
-    # 4. Only the exact allowlisted sites before WP1_STUB_OFFSET may differ from stock.
+    # 4. Enforce exact stock sizes (app.bin == 0x19B880, TEMP.bin == 0x1A4200, data_end == 0xBA4200)
+    #    so D395 physical fw0_temp and fw0_sys partition size checks pass with zero growth.
+    if len(cand_app) != len(stock_app):
+        raise ValueError(f"app.bin size {len(cand_app):#x} != stock {len(stock_app):#x}")
+    if len(c_temp) != len(s_temp):
+        raise ValueError(f"TEMP.bin size {len(c_temp):#x} != stock {len(s_temp):#x}")
+    if cand_data_end != stock_data_end or len(ota_bytes) != len(stock_ota):
+        raise ValueError(f"outer AOTA size/data_end differs from stock ({len(ota_bytes)} vs {len(stock_ota)})")
+
     is_stock_revert = cand_app == stock_app
     changed_stock_bytes = 0
     if not is_stock_revert:
-        if len(cand_app) <= firmware.WP1_STUB_OFFSET or len(cand_app) > firmware.WP1_NOR_APP_SIZE:
-            raise ValueError(f"patched app.bin size {len(cand_app):#x} outside safe stub bounds")
-        ranges = firmware.changed_ranges(
-            stock_app[0x200:firmware.WP1_STUB_OFFSET],
-            cand_app[0x200:firmware.WP1_STUB_OFFSET],
-            gap=2,
-        )
-        ble_rel = firmware.WP1_BLE_CALL - firmware.APP_VBASE - 0x200
-        vt_rel = firmware.WP1_VIEW_START_LITERALS[0] - firmware.APP_VBASE - 0x200
-        allowed = ([(vt_rel, vt_rel + 7)], [(ble_rel, ble_rel + 4), (vt_rel, vt_rel + 7)])
-        if ranges not in allowed:
-            raise ValueError(f"unexpected stock byte changes before stub: {ranges}")
-        changed_stock_bytes = sum(b - a for a, b in ranges)
+        # Stub must live strictly inside the 0x340..0x1000 0xFF alignment cave.
+        cave_end = firmware.WP1_STUB_OFFSET + firmware.WP1_STUB_MAX
+        if cand_app[firmware.WP1_STUB_OFFSET:firmware.WP1_STUB_OFFSET + 4] != b"WP1S":
+            raise ValueError("missing WP1S stub header at 0x10000340")
 
-        # 5. Verify all critical OTA/clock/settings views remain intact in the relocated view table.
-        vt_start = struct.unpack_from("<I", cand_app, firmware.WP1_VIEW_START_LITERALS[0] - firmware.APP_VBASE)[0]
-        vt_end = struct.unpack_from("<I", cand_app, firmware.WP1_VIEW_END_LITERALS[0] - firmware.APP_VBASE)[0]
+        # Only the exact allowlisted sites outside [0x000..0x200) ACTH header and [0x340..0x1000) cave may differ.
+        applist_proc_off = (firmware.WP1_APPLIST_VIEW_REC - firmware.APP_VBASE) + 4
+        longview_off = firmware.WP1_TEST_LONGVIEW_REC - firmware.APP_VBASE
+        ble_off = firmware.WP1_BLE_CALL - firmware.APP_VBASE
+        allowed_offsets = (
+            set(range(applist_proc_off, applist_proc_off + 4))
+            | set(range(longview_off, longview_off + firmware.VIEW_RECORD.size))
+            | set(range(ble_off, ble_off + 4))
+        )
+        unexpected = [
+            off for off in range(cave_end, len(stock_app))
+            if cand_app[off] != stock_app[off] and off not in allowed_offsets
+        ]
+        if unexpected:
+            raise ValueError(f"unexpected stock byte changes outside cave/allowlist: {[hex(x) for x in unexpected[:16]]}")
+        changed_stock_bytes = sum(1 for off in allowed_offsets if cand_app[off] != stock_app[off])
+
+        # 5. Verify ui_view_create boundary literals and all critical OTA/clock/settings views stay untouched.
+        for lit in firmware.WP1_VIEW_START_LITERALS + firmware.WP1_VIEW_END_LITERALS:
+            lo = lit - firmware.APP_VBASE
+            if cand_app[lo:lo + 4] != stock_app[lo:lo + 4]:
+                raise ValueError(f"ui_view_create literal {lit:#x} modified")
         stock_records: dict[int, bytes] = {}
-        for off in range(firmware.WP1_VIEW_TABLE - firmware.APP_VBASE, firmware.WP1_VIEW_TABLE_END - firmware.APP_VBASE, firmware.VIEW_RECORD.size):
-            rec = stock_app[off:off + firmware.VIEW_RECORD.size]
-            vid = struct.unpack_from("<H", rec, 16)[0]
-            stock_records[vid] = rec
         cand_records: dict[int, bytes] = {}
-        for off in range(vt_start - firmware.APP_VBASE, vt_end - firmware.APP_VBASE, firmware.VIEW_RECORD.size):
-            rec = cand_app[off:off + firmware.VIEW_RECORD.size]
-            vid = struct.unpack_from("<H", rec, 16)[0]
-            cand_records[vid] = rec
+        for off in range(firmware.WP1_VIEW_TABLE - firmware.APP_VBASE, firmware.WP1_VIEW_TABLE_END - firmware.APP_VBASE, firmware.VIEW_RECORD.size):
+            srec = stock_app[off:off + firmware.VIEW_RECORD.size]
+            crec = cand_app[off:off + firmware.VIEW_RECORD.size]
+            stock_records[struct.unpack_from("<H", srec, 16)[0]] = srec
+            cand_records[struct.unpack_from("<H", crec, 16)[0]] = crec
         for vid, label in CRITICAL_RECOVERY_VIEWS:
             if cand_records.get(vid) != stock_records.get(vid):
-                raise ValueError(f"critical recovery view {label} ({vid:#06x}) altered in relocated table")
+                raise ValueError(f"critical recovery view {label} ({vid:#06x}) altered in view table")
         if firmware.WP1_VIEW_ID not in cand_records:
-            raise ValueError(f"custom view {firmware.WP1_VIEW_ID:#06x} missing from relocated view table")
+            raise ValueError(f"custom view {firmware.WP1_VIEW_ID:#06x} missing from view table")
 
     outer_xml = ota_bytes[cand_map["ota.xml"].offset:cand_map["ota.xml"].offset + cand_map["ota.xml"].size].decode()
     vm = re.search(r"<version_code>([^<]+)</version_code>", outer_xml)
@@ -383,6 +398,7 @@ def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
         "safe_audit_passed": True,
         "mode": "stock_revert" if is_stock_revert else "wp1_stub_patched",
         "version_code": f"{version_code:#x}",
+        "exact_stock_size": True,
         "changed_stock_bytes": changed_stock_bytes,
         "critical_views_intact": [name for _, name in CRITICAL_RECOVERY_VIEWS],
         "resources_and_agps_identical_to_stock": True,

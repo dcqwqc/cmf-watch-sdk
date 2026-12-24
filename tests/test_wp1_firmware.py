@@ -1,4 +1,4 @@
-"""Unit tests for Watch Pro 1 (D395 / 11.0.0.57) stub v1/v2/v3 validation, view-table & BLE patching, and packages."""
+"""Unit tests for Watch Pro 1 (D395 / 11.0.0.57) exact-size in-place stub v1/v2/v3 patching and packages."""
 
 from __future__ import annotations
 
@@ -17,8 +17,6 @@ DEFAULT_WP1_LOADER_PKG = ROOT / "target/wp1/wp1-loader.wp2app"
 DEFAULT_WP1_APP_BIN = ROOT / "target/wp1/wp1-sample-app.bin"
 DEFAULT_WP1_APP_PKG = ROOT / "target/wp1/wp1-sample-app.wp2app"
 
-# Neighboring table boundary literals that share the exact start/end addresses of WP1_VIEW_TABLE
-# and must NEVER be modified when relocating the view table.
 NEIGHBOR_SERVICE_END_LIT = 0x100CFAB4
 NEIGHBOR_INIT_START_LIT = 0x100D86E8
 
@@ -64,83 +62,74 @@ def _make_stub(
 
 
 def _synthetic_wp1_app() -> bytearray:
-    app = bytearray(fw.WP1_STUB_OFFSET)
+    app = bytearray(fw.WP1_STOCK_APP_SIZE)
     app[:8] = b"ACTHHTCA"
     struct.pack_into("<H", app, 0x24, 0x200)
     struct.pack_into("<II", app, 0x200, 0x01002D40, 0x100A491D)
-    # Seed stock applist_view proc word in stock view table so v2/v3 hook validation succeeds.
+    # Seed untouched 0xFF alignment cave at 0x340..0x1000.
+    app[fw.WP1_STUB_OFFSET:fw.WP1_STUB_OFFSET + fw.WP1_STUB_MAX] = b"\xff" * fw.WP1_STUB_MAX
+    # Seed stock applist_view proc word and unused test_longview record in place.
     applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
     struct.pack_into("<I", app, applist_proc_off, fw.WP1_STOCK_APPLIST_PROC)
-    # Seed stock BLE bl instruction at WP1_BLE_CALL so v3 BLE hook validation succeeds.
+    lv_off = fw.WP1_TEST_LONGVIEW_REC - fw.APP_VBASE
+    app[lv_off:lv_off + fw.VIEW_RECORD.size] = fw.WP1_STOCK_TEST_LONGVIEW
+    # Seed stock BLE bl instruction at WP1_BLE_CALL.
     ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
     app[ble_off:ble_off + 4] = fw.thumb_bl(fw.WP1_BLE_CALL, fw.WP1_STOCK_BLE_READ)
-    # Seed the two ui_view_create table-boundary literals plus the two untouched neighbor literals.
+    # Seed ui_view_create boundary literals plus neighbor literals (all must stay untouched).
     for lit in fw.WP1_VIEW_START_LITERALS:
         struct.pack_into("<I", app, lit - fw.APP_VBASE, fw.WP1_VIEW_TABLE)
     for lit in fw.WP1_VIEW_END_LITERALS:
         struct.pack_into("<I", app, lit - fw.APP_VBASE, fw.WP1_VIEW_TABLE_END)
     struct.pack_into("<I", app, NEIGHBOR_SERVICE_END_LIT - fw.APP_VBASE, fw.WP1_VIEW_TABLE)
     struct.pack_into("<I", app, NEIGHBOR_INIT_START_LIT - fw.APP_VBASE, fw.WP1_VIEW_TABLE_END)
-    fw.fix_acth(app, size=0x19B4A0)
+    fw.fix_acth(app, size=fw.WP1_STOCK_ACTH_SIZE)
     fw.check_acth(app, max_len=fw.WP1_NOR_APP_SIZE)
     return app
 
 
 class Wp1FirmwarePatchTest(unittest.TestCase):
-    def test_add_stub_wp1_v3_relocates_view_table_hooks_applist_ble_and_fixes_acth(self) -> None:
+    def test_add_stub_wp1_v3_inplace_cave_hooks_applist_longview_ble_and_fixes_acth(self) -> None:
         app = _synthetic_wp1_app()
-        stub = _make_stub(version=3, extra=b"wp1_app_view\0")  # intentionally non-8-byte-aligned
-        self.assertNotEqual(len(stub) % 8, 0)
+        stub = _make_stub(version=3, extra=b"wp1_app_view\0")
         fw.add_stub_wp1(app, stub)
-        fw.fix_acth(app)
+        fw.fix_acth(app, size=fw.WP1_STOCK_ACTH_SIZE)
         fw.check_acth(app, max_len=fw.WP1_NOR_APP_SIZE)
-        self.assertEqual(len(app) % 4, 0)
+        self.assertEqual(len(app), fw.WP1_STOCK_APP_SIZE)
         self.assertEqual(app[fw.WP1_STUB_OFFSET:fw.WP1_STUB_OFFSET + 4], b"WP1S")
-        self.assertEqual(struct.unpack_from("<I", app, 0x18)[0], len(app) - 0x200)
+        self.assertEqual(struct.unpack_from("<I", app, 0x18)[0], fw.WP1_STOCK_ACTH_SIZE)
 
-        new_start = struct.unpack_from("<I", app, fw.WP1_VIEW_START_LITERALS[0] - fw.APP_VBASE)[0]
-        new_end = struct.unpack_from("<I", app, fw.WP1_VIEW_END_LITERALS[0] - fw.APP_VBASE)[0]
-        stock_table_len = fw.WP1_VIEW_TABLE_END - fw.WP1_VIEW_TABLE
-        self.assertEqual(new_end - new_start, stock_table_len + fw.VIEW_RECORD.size)
-        self.assertEqual(new_start % 8, 0)
-
-        # Relocated applist_view (0x0012) proc points at stub; stock table untouched.
+        # In-place applist_view (0x0012) proc points at stub.
         unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
-        reloc_applist_proc_off = (new_start - fw.APP_VBASE) + (fw.WP1_APPLIST_VIEW_REC - fw.WP1_VIEW_TABLE) + 4
-        self.assertEqual(struct.unpack_from("<I", app, reloc_applist_proc_off)[0], unpacked[10])
-        self.assertEqual(
-            struct.unpack_from("<I", app, (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4)[0],
-            fw.WP1_STOCK_APPLIST_PROC,
-        )
+        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        self.assertEqual(struct.unpack_from("<I", app, applist_proc_off)[0], unpacked[10])
 
         # BLE_CALL patched to branch to ble_default.
         ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
         self.assertEqual(app[ble_off:ble_off + 4], fw.thumb_bl(fw.WP1_BLE_CALL, unpacked[11] & ~1))
 
-        # Appended final record registers view 0x00F0 (410x502) pointing into the stub.
-        rec_off = new_end - fw.VIEW_RECORD.size - fw.APP_VBASE
-        name_va, proc_va, pres, z, vid, order, w, h = fw.VIEW_RECORD.unpack_from(app, rec_off)
+        # test_longview slot (0x100374C8) replaced in place with view 0x00F0 (410x502).
+        lv_off = fw.WP1_TEST_LONGVIEW_REC - fw.APP_VBASE
+        name_va, proc_va, pres, z, vid, order, w, h = fw.VIEW_RECORD.unpack_from(app, lv_off)
         self.assertEqual((pres, z, vid, order, w, h), (0, 0, fw.WP1_VIEW_ID, fw.WP1_VIEW_ORDER, 410, 502))
         self.assertEqual(proc_va & 1, 1)
         self.assertGreaterEqual(name_va, fw.APP_VBASE + fw.WP1_STUB_OFFSET)
 
-        # Neighboring table boundary literals remain untouched.
-        self.assertEqual(
-            struct.unpack_from("<I", app, NEIGHBOR_SERVICE_END_LIT - fw.APP_VBASE)[0],
-            fw.WP1_VIEW_TABLE,
-        )
-        self.assertEqual(
-            struct.unpack_from("<I", app, NEIGHBOR_INIT_START_LIT - fw.APP_VBASE)[0],
-            fw.WP1_VIEW_TABLE_END,
-        )
+        # ui_view_create boundary literals and neighbor literals stay untouched.
+        for lit, expected in (
+            (fw.WP1_VIEW_START_LITERALS[0], fw.WP1_VIEW_TABLE),
+            (fw.WP1_VIEW_END_LITERALS[0], fw.WP1_VIEW_TABLE_END),
+            (NEIGHBOR_SERVICE_END_LIT, fw.WP1_VIEW_TABLE),
+            (NEIGHBOR_INIT_START_LIT, fw.WP1_VIEW_TABLE_END),
+        ):
+            self.assertEqual(struct.unpack_from("<I", app, lit - fw.APP_VBASE)[0], expected)
 
     def test_add_stub_wp1_v1_keeps_stock_applist_and_ble(self) -> None:
         app = _synthetic_wp1_app()
         stub = _make_stub(version=1, code_offset=0x20, name_offset=0x20)
         fw.add_stub_wp1(app, stub)
-        new_start = struct.unpack_from("<I", app, fw.WP1_VIEW_START_LITERALS[0] - fw.APP_VBASE)[0]
-        reloc_applist_proc_off = (new_start - fw.APP_VBASE) + (fw.WP1_APPLIST_VIEW_REC - fw.WP1_VIEW_TABLE) + 4
-        self.assertEqual(struct.unpack_from("<I", app, reloc_applist_proc_off)[0], fw.WP1_STOCK_APPLIST_PROC)
+        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        self.assertEqual(struct.unpack_from("<I", app, applist_proc_off)[0], fw.WP1_STOCK_APPLIST_PROC)
         ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
         self.assertEqual(app[ble_off:ble_off + 4], fw.thumb_bl(fw.WP1_BLE_CALL, fw.WP1_STOCK_BLE_READ))
 
@@ -174,32 +163,42 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
             self.skipTest("local WP1 stock app.bin or compiled target/wp1/wp1-stub.bin not present")
         stock = app_path.read_bytes()
         stub = stub_path.read_bytes()
+        self.assertLessEqual(len(stub), fw.WP1_STUB_MAX)
         patched = fw.patch_wp1(stock, stub)
+        self.assertEqual(len(patched), len(stock))
         fw.check_acth(patched, max_len=fw.WP1_NOR_APP_SIZE)
 
-        # Only ACTH header, the 4-byte BLE bl at 0x8D268, and the two view-table literals at 0x114EFC..0x114F04 differ.
-        changed = fw.changed_ranges(stock[0x200:fw.WP1_STUB_OFFSET], patched[0x200:fw.WP1_STUB_OFFSET], gap=2)
-        ble_rel = fw.WP1_BLE_CALL - fw.APP_VBASE - 0x200
-        vt_rel = fw.WP1_VIEW_START_LITERALS[0] - fw.APP_VBASE - 0x200
-        self.assertEqual(changed, [(ble_rel, ble_rel + 4), (vt_rel, vt_rel + 7)])
+        # Vector table 0x200..0x340 untouched; stub lives in 0x340..0x1000 cave.
+        self.assertEqual(patched[0x200:fw.WP1_STUB_OFFSET], stock[0x200:fw.WP1_STUB_OFFSET])
         self.assertEqual(patched[fw.WP1_STUB_OFFSET:fw.WP1_STUB_OFFSET + len(stub)], stub)
 
-        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
-        new_start = struct.unpack_from("<I", patched, fw.WP1_VIEW_START_LITERALS[0] - fw.APP_VBASE)[0]
-        reloc_applist_proc_off = (new_start - fw.APP_VBASE) + (fw.WP1_APPLIST_VIEW_REC - fw.WP1_VIEW_TABLE) + 4
-        self.assertEqual(struct.unpack_from("<I", patched, reloc_applist_proc_off)[0], unpacked[10])
+        # Outside ACTH header and cave, ONLY applist_view.proc, test_longview slot, and WP1_BLE_CALL differ.
+        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        lv_off = fw.WP1_TEST_LONGVIEW_REC - fw.APP_VBASE
         ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
+        allowed = (
+            set(range(applist_proc_off, applist_proc_off + 4))
+            | set(range(lv_off, lv_off + fw.VIEW_RECORD.size))
+            | set(range(ble_off, ble_off + 4))
+        )
+        unexpected = [
+            off for off in range(fw.WP1_STUB_OFFSET + fw.WP1_STUB_MAX, len(stock))
+            if patched[off] != stock[off] and off not in allowed
+        ]
+        self.assertEqual(unexpected, [])
+
+        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
+        self.assertEqual(struct.unpack_from("<I", patched, applist_proc_off)[0], unpacked[10])
         self.assertEqual(patched[ble_off:ble_off + 4], fw.thumb_bl(fw.WP1_BLE_CALL, unpacked[11] & ~1))
 
-        # Neighboring literals remain identical to stock.
-        self.assertEqual(
-            struct.unpack_from("<I", patched, NEIGHBOR_SERVICE_END_LIT - fw.APP_VBASE)[0],
-            fw.WP1_VIEW_TABLE,
-        )
-        self.assertEqual(
-            struct.unpack_from("<I", patched, NEIGHBOR_INIT_START_LIT - fw.APP_VBASE)[0],
-            fw.WP1_VIEW_TABLE_END,
-        )
+        # ui_view_create boundary literals and neighbor literals remain identical to stock.
+        for lit, expected in (
+            (fw.WP1_VIEW_START_LITERALS[0], fw.WP1_VIEW_TABLE),
+            (fw.WP1_VIEW_END_LITERALS[0], fw.WP1_VIEW_TABLE_END),
+            (NEIGHBOR_SERVICE_END_LIT, fw.WP1_VIEW_TABLE),
+            (NEIGHBOR_INIT_START_LIT, fw.WP1_VIEW_TABLE_END),
+        ):
+            self.assertEqual(struct.unpack_from("<I", patched, lit - fw.APP_VBASE)[0], expected)
 
     def test_compiled_loader_and_sample_app_packages(self) -> None:
         loader_path = Path(os.environ.get("CMF_WP1_LOADER_BIN", DEFAULT_WP1_LOADER_BIN))

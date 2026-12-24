@@ -1,19 +1,11 @@
 #![no_std]
 #![no_main]
 
-//! Clean-room firmware stub for CMF Watch Pro 1 (D395 / `11.0.0.57`).
+//! Clean-room exact-size firmware stub (`wp1-stub-min`) for CMF Watch Pro 1 (D395 / `11.0.0.57`).
 //!
-//! Appended at `0x1019B880` inside the `fw0_sys` partition tail (`0x4780` B budget, shared with
-//! the relocated 111-entry view table).
-//!
-//! Safety design:
-//! - Lazy-entry only: stock Zephyr, watch face, and BLE OTA (`ota_view`) boot 100% unmodified.
-//! - `wp1_applist_proc` hooks `applist_view` (`0x0012`) in the relocated table only, adding a
-//!   floating "WP1 APPS" button on `root` (never touching `scroll_cont`'s 20-child array).
-//! - `wp1_view_proc` (`0x00F0`) runs a Crash Guard (`/NOR:/WP1BOOT.FLG`), loads and relocates
-//!   `/NOR:/WP1LOAD.BIN` (`WP2A`, model=3) into `ui_mem` RES RAM (`0x180F4800+`), and cleanly
-//!   falls back to a built-in XIP sensor/safe-mode screen if the loader is absent, corrupt, or
-//!   tripped Crash Guard.
+//! Fits inside the verified 3,264-byte (`0xCC0`) `0xFF` alignment cave at `0x10000340..0x10001000`
+//! between the Cortex-M4 vector table and `0x10001000`, keeping `app.bin` at exact stock size
+//! (`0x19B880`) and `TEMP.bin` at exact stock size (`0x1A4200`).
 
 mod ble;
 mod symbols;
@@ -22,36 +14,35 @@ use core::arch::asm;
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
 use core::panic::PanicInfo;
-use core::ptr::{null_mut, write_bytes};
-use wp2_core::pkg::{self, HEADER_SIZE, KIND_LOADER};
+use core::ptr::null_mut;
 
 type Obj = *mut c_void;
 type FsFile = [u8; 0x2C];
 type LoaderMain = extern "C" fn(u16, u8, *mut u8, *mut *mut c_void) -> i32;
 
+const HEADER_SIZE: usize = 0x40;
+const KIND_LOADER: u8 = 1;
+
 pub const VIEW_NAME: [u8; 13] = *b"wp1_app_view\0";
 static ALLOC_TAG: [u8; 10] = *b"wp1_state\0";
-pub(crate) static LOADER_PATH: &[u8] = b"/NOR:/WP1LOAD.BIN\0";
-pub(crate) static GUARD_PATH: &[u8] = b"/NOR:/WP1BOOT.FLG\0";
+pub(crate) const LOADER_PATH: *const u8 = b"/NOR:/WP1LOAD.BIN\0".as_ptr();
+pub(crate) const GUARD_PATH: *const u8 = b"/NOR:/WP1BOOT.FLG\0".as_ptr();
 
-// RGB565 palette for built-in XIP fallback & applist button.
+// RGB565 palette for minimal XIP safe-mode fallback & applist button.
 const BG_SLATE: u16 = 0x10C4;    // #101824
 const CARD_NAVY: u16 = 0x1947;   // #182838
 const ACCENT_MINT: u16 = 0x5F17; // #5CE1B8
-const GUARD_RED: u16 = 0xE228;   // #E04440 (Crash Guard safe-mode alert)
-const TEXT_WHITE: u16 = 0xFFFF;
+const GUARD_RED: u16 = 0xE228;   // #E04440
 const TEXT_MUTED: u16 = 0x9CF3;
 
 const LV_ALIGN_CENTER: u8 = 9;
 const LV_TEXT_ALIGN_CENTER: u8 = 2;
-const LV_TEXT_ALIGN_LEFT: u8 = 1;
 const LV_EVENT_CLICKED: u32 = 7;
 const LV_OBJ_FLAG_CLICKABLE: u32 = 0x2;
 const LV_STYLE_BG_COLOR: u32 = 0x20;
 const LV_STYLE_BG_OPA: u32 = 0x21;
 const LV_STYLE_RADIUS: u32 = 0x60;
 const LV_STYLE_TEXT_COLOR: u32 = 0x457;
-const REFRESH_MS: u32 = 250;
 
 const MODE_FALLBACK_MISSING: u8 = 0;
 const MODE_FALLBACK_BAD: u8 = 1;
@@ -70,11 +61,8 @@ pub struct StubHeader {
     pub view_name: &'static [u8; 13],
     pub read_accel_xyz: extern "C" fn(*mut [f32; 3]) -> i32,
     pub set_hr_enabled: extern "C" fn(u32),
-    /// Header v2: hooks `applist_view` (`0x0012`) in the relocated view table.
     pub applist_proc: extern "C" fn(u16, u8, *mut u8) -> i32,
-    /// Header v3: replaces `bl 0x10088ED8` at `0x1008D268` in `wewear_ble_dispatcher`.
     pub ble_default: unsafe extern "C" fn(),
-    /// Header v3: direct command handler (`0x90A0..=0x90A4`) for offline/QEMU verification.
     pub ble_handle: extern "C" fn(u16, *const u8, u32, *mut u8, u32) -> i32,
 }
 
@@ -98,8 +86,6 @@ pub static HEADER: StubHeader = StubHeader {
     ble_handle: ble::wp1_ble_handle,
 };
 
-/// Zero writable statics: per-instance state is allocated via `app_mem_malloc` and stored at
-/// `view_data->user_data` (`+0x0C`).
 #[repr(C)]
 struct StubSession {
     mode: u8,
@@ -107,24 +93,10 @@ struct StubSession {
     loader_block: *mut u8,
     loader_entry: u32,
     loader_ctx: *mut c_void,
-    fallback: FallbackUi,
-}
-
-#[repr(C)]
-struct FallbackUi {
     root: Obj,
-    accel_label: Obj,
-    hr_label: Obj,
-    timer: Obj,
     font_open: u32,
     font: [u32; 16],
-    style_bg: [u32; 4],
-    style_card: [u32; 4],
-    style_title: [u32; 4],
-    style_body: [u32; 4],
-    style_hint: [u32; 4],
-    accel_buf: [u8; 64],
-    hr_buf: [u8; 64],
+    style_text: [u32; 4],
 }
 
 macro_rules! stock {
@@ -133,8 +105,47 @@ macro_rules! stock {
     };
 }
 
+// Minimal tail-call shims to stock app.bin memcpy/memset (avoids compiler_builtins mem bloat).
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn memcpy(_dst: *mut c_void, _src: *const c_void, _n: usize) -> *mut c_void {
+    core::arch::naked_asm!(
+        ".global __aeabi_memcpy",
+        ".global __aeabi_memcpy4",
+        ".thumb_func",
+        "__aeabi_memcpy:",
+        ".thumb_func",
+        "__aeabi_memcpy4:",
+        "ldr r3, ={f}",
+        "bx r3",
+        f = const symbols::STOCK_MEMCPY,
+    )
+}
+
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn __aeabi_memclr(_dst: *mut c_void, _n: usize) {
+    core::arch::naked_asm!(
+        ".global __aeabi_memclr4",
+        ".thumb_func",
+        "__aeabi_memclr4:",
+        "mov r2, r1",
+        "movs r1, #0",
+        ".global memset",
+        ".thumb_func",
+        "memset:",
+        "ldr r3, ={f}",
+        "bx r3",
+        f = const symbols::STOCK_MEMSET,
+    )
+}
+
+#[inline(always)]
+fn crc32(init: u32, ptr: *const u8, len: usize) -> u32 {
+    stock!(symbols::STOCK_CRC32, fn(u32, *const u8, usize) -> u32)(init, ptr, len)
+}
+
 /// Hooks stock `applist_view` (`0x0012`) to add a one-tap "WP1 APPS" pill on `root` (`[data+0]`).
-/// Leaves `scroll_cont` (`[data+4]`) and its 20-element scroll handler completely untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_applist_proc(view_id: u16, msg_id: u8, msg_data: *mut u8) -> i32 {
     let rc = stock!(symbols::APPLIST_VIEW_PROC, fn(u16, u8, *mut u8) -> i32)(
@@ -178,7 +189,6 @@ unsafe fn attach_applist_pill(view_id: u16) {
 
     let lbl = stock!(symbols::LV_LABEL_CREATE, fn(Obj) -> Obj)(btn);
     if !lbl.is_null() {
-        // Reuse applist_view's already-initialized text style + font at offset +0x4F4.
         let stock_text_style = unsafe { applist_data.add(0x4F4) } as *const u32;
         stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(lbl, stock_text_style, 0);
         local_style(lbl, LV_STYLE_TEXT_COLOR, ACCENT_MINT as u32);
@@ -211,7 +221,6 @@ pub extern "C" fn wp1_view_proc(view_id: u16, msg_id: u8, msg_data: *mut u8) -> 
     }
 }
 
-/// Reads the live STK8321 3-axis accelerometer floats via stock `prop 0x2A` (`0x10086D15`).
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_read_accel_xyz(out: *mut [f32; 3]) -> i32 {
     if out.is_null() {
@@ -220,7 +229,6 @@ pub extern "C" fn wp1_read_accel_xyz(out: *mut [f32; 3]) -> i32 {
     stock!(symbols::PROP_ACCEL_GET, fn(*mut [f32; 3]) -> i32)(out)
 }
 
-/// Toggles VC9202 heart-rate measurement via stock `set_hr_flag` (`0x100856A9`).
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_set_hr_enabled(enable: u32) {
     stock!(symbols::SET_HR_FLAG, fn(u32) -> ())(if enable != 0 { 1 } else { 0 });
@@ -265,29 +273,28 @@ unsafe fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
     if raw.is_null() {
         return -12;
     }
-    unsafe { write_bytes(raw, 0, size_of::<StubSession>()) };
+    let _ = stock!(symbols::STOCK_MEMSET, fn(*mut u8, i32, usize) -> *mut u8)(
+        raw,
+        0,
+        size_of::<StubSession>(),
+    );
     let sess = raw as *mut StubSession;
     let s = unsafe { &mut *sess };
     unsafe { *view_data.add(3) = sess as *mut c_void };
 
-    // 1. Crash Guard: if a previous loader launch left /NOR:/WP1BOOT.FLG behind, refuse RAM exec.
     if fs_exists(GUARD_PATH) {
         fs_unlink(GUARD_PATH);
         s.mode = MODE_CRASH_GUARD;
         return unsafe { layout_fallback(view_id, view_data, s) };
     }
 
-    // 2. Attempt to load and relocate /NOR:/WP1LOAD.BIN into ui_mem RES RAM.
     match load_wp1_loader_ram() {
         Ok((block, entry_off)) => {
             s.loader_block = block;
             s.loader_entry = entry_off;
             s.mode = MODE_LOADER_RAM;
 
-            // Arm Crash Guard before jumping into relocated RAM code. The loader (or fallback
-            // on early return) clears /NOR:/WP1BOOT.FLG only after UI/BLE init completes;
-            // a hard crash/hang leaves the flag set so the next boot enters XIP safe mode.
-            let armed = arm_crash_guard();
+            let armed = fs_write_file(GUARD_PATH, 0, b"WP1G", 3) == 0;
             let entry: LoaderMain =
                 unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
             let rc = entry(
@@ -302,7 +309,6 @@ unsafe fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
             if armed {
                 fs_unlink(GUARD_PATH);
             }
-            // Loader reported layout failure: release RAM block and fall back cleanly.
             unsafe { res_free(block) };
             s.loader_block = null_mut();
             s.loader_entry = 0;
@@ -333,104 +339,102 @@ unsafe fn delete_session(view_id: u16, view_data: *mut *mut c_void) {
             unsafe { transmute(((s.loader_block as u32 + s.loader_entry) | 1) as usize) };
         let _ = entry(view_id, symbols::MSG_VIEW_DELETE, null_mut(), &mut s.loader_ctx);
         unsafe { res_free(s.loader_block) };
-        s.loader_block = null_mut();
-        s.loader_entry = 0;
-        s.loader_ctx = null_mut();
     } else {
-        unsafe { delete_fallback(&mut s.fallback) };
+        wp1_set_hr_enabled(0);
+        if !s.root.is_null() {
+            stock!(symbols::LV_OBJ_DEL, fn(Obj) -> ())(s.root);
+        }
+        stock!(symbols::LV_STYLE_RESET, fn(*mut u32) -> ())(s.style_text.as_mut_ptr());
+        if s.font_open != 0 {
+            stock!(symbols::LVGL_BITMAP_FONT_CLOSE, fn(*mut u32) -> ())(s.font.as_mut_ptr());
+        }
     }
-
     stock!(symbols::APP_MEM_FREE, fn(*mut u8) -> ())(sess as *mut u8);
 }
 
+#[inline(always)]
+unsafe fn rd_u32(p: *const u8, off: usize) -> u32 {
+    unsafe { core::ptr::read_unaligned(p.add(off) as *const u32) }
+}
+
 fn load_wp1_loader_ram() -> Result<(*mut u8, u32), u8> {
-    let mut file: FsFile = [0; 0x2C];
-    if fs_open(&mut file, LOADER_PATH, symbols::FS_O_READ) < 0 {
+    let mut file = core::mem::MaybeUninit::<FsFile>::uninit();
+    if fs_open(file.as_mut_ptr(), LOADER_PATH, symbols::FS_O_READ) < 0 {
         return Err(MODE_FALLBACK_MISSING);
     }
-    let res = load_open_loader(&mut file);
-    fs_close(&mut file);
+    let res = unsafe { load_open_loader(file.as_mut_ptr()) };
+    fs_close(file.as_mut_ptr());
     res
 }
 
-fn load_open_loader(file: &mut FsFile) -> Result<(*mut u8, u32), u8> {
-    let mut raw = [0u8; HEADER_SIZE];
-    if !fs_read_exact(file, &mut raw) {
+unsafe fn load_open_loader(file: *mut FsFile) -> Result<(*mut u8, u32), u8> {
+    let mut raw = core::mem::MaybeUninit::<[u8; HEADER_SIZE]>::uninit();
+    let rp = raw.as_mut_ptr() as *mut u8;
+    if !fs_read_exact(file, rp, HEADER_SIZE) {
         return Err(MODE_FALLBACK_BAD);
     }
-    // Check WP1 model byte (offset 0x38 == 3) before clearing it for wp2_core::pkg::parse_header.
-    if raw[0x38] != symbols::WP1_LOADER_MODEL {
-        return Err(MODE_FALLBACK_BAD);
-    }
-    raw[0x38] = 0;
-    let hdr = pkg::parse_header(&raw).map_err(|_| MODE_FALLBACK_BAD)?;
-    if hdr.kind != KIND_LOADER
-        || hdr.abi != 1
-        || hdr.image_size == 0
-        || hdr.image_size > symbols::WP1_LOADER_MAX_BYTES
-        || hdr.entry >= hdr.image_size
-        || hdr.reloc_count > hdr.image_size / 4
+    let magic = unsafe { rd_u32(rp, 0) };
+    let abi_kind = unsafe { rd_u32(rp, 4) };
+    let image_size = unsafe { rd_u32(rp, 0x24) };
+    let entry = unsafe { rd_u32(rp, 0x28) };
+    let reloc_count = unsafe { rd_u32(rp, 0x2C) };
+    let body_crc = unsafe { rd_u32(rp, 0x30) };
+    let hdr_crc = unsafe { rd_u32(rp, 0x34) };
+    if magic != 0x4132_5057
+        || (abi_kind & 0x00FF_FFFF) != (1 | ((KIND_LOADER as u32) << 16))
+        || unsafe { *rp.add(0x38) } != symbols::WP1_LOADER_MODEL
+        || crc32(0, rp, 0x34) != hdr_crc
+        || image_size == 0
+        || image_size > symbols::WP1_LOADER_MAX_BYTES
+        || entry >= image_size
+        || reloc_count > image_size / 4
     {
         return Err(MODE_FALLBACK_BAD);
     }
 
-    let block = res_alloc(hdr.image_size);
+    let block = stock!(symbols::UI_MEM_RES_ALLOC, fn(u32) -> *mut u8)(image_size);
     if block.is_null() {
         return Err(MODE_FALLBACK_BAD);
     }
-
-    let image = unsafe { core::slice::from_raw_parts_mut(block, hdr.image_size as usize) };
-    if !fs_read_exact(file, image) {
+    if !fs_read_exact(file, block, image_size as usize) {
         unsafe { res_free(block) };
         return Err(MODE_FALLBACK_BAD);
     }
 
-    let mut crc = pkg::crc32(0, image);
+    let mut crc = crc32(0, block, image_size as usize);
     let base = block as u32;
-    let mut scratch = [0u8; 256];
-    let mut left = 4 * hdr.reloc_count as usize;
-    let mut next = 0usize;
-    while left > 0 {
-        let take = left.min(scratch.len());
-        let chunk = &mut scratch[..take];
-        if !fs_read_exact(file, chunk) {
+    let mut scratch = core::mem::MaybeUninit::<[u32; 32]>::uninit();
+    let mut rem = reloc_count as usize;
+    let mut prev: u32 = 0;
+    while rem > 0 {
+        let take = if rem < 32 { rem } else { 32 };
+        let sp = scratch.as_mut_ptr() as *mut u8;
+        if !fs_read_exact(file, sp, take * 4) {
             unsafe { res_free(block) };
             return Err(MODE_FALLBACK_BAD);
         }
-        crc = pkg::crc32(crc, chunk);
-        if pkg::relocate(image, base, chunk, &mut next).is_err() {
-            unsafe { res_free(block) };
-            return Err(MODE_FALLBACK_BAD);
+        crc = crc32(crc, sp, take * 4);
+        let mut i = 0;
+        while i < take {
+            let off = unsafe { *(sp as *const u32).add(i) };
+            if off < prev || off + 4 > image_size {
+                unsafe { res_free(block) };
+                return Err(MODE_FALLBACK_BAD);
+            }
+            prev = off + 1;
+            let dst = unsafe { block.add(off as usize) as *mut u32 };
+            unsafe { core::ptr::write_unaligned(dst, core::ptr::read_unaligned(dst).wrapping_add(base)) };
+            i += 1;
         }
-        left -= take;
+        rem -= take;
     }
-    if crc != hdr.body_crc {
+    if crc != body_crc {
         unsafe { res_free(block) };
         return Err(MODE_FALLBACK_BAD);
     }
 
     unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
-    Ok((block, hdr.entry))
-}
-
-fn arm_crash_guard() -> bool {
-    let mut file: FsFile = [0; 0x2C];
-    if fs_open(
-        &mut file,
-        GUARD_PATH,
-        symbols::FS_O_WRITE | symbols::FS_O_CREATE,
-    ) < 0
-    {
-        return false;
-    }
-    let _ = fs_write(&mut file, b"WP1G");
-    let _ = fs_sync(&mut file);
-    fs_close(&mut file);
-    true
-}
-
-fn res_alloc(size: u32) -> *mut u8 {
-    stock!(symbols::UI_MEM_RES_ALLOC, fn(u32) -> *mut u8)(size)
+    Ok((block, entry))
 }
 
 unsafe fn res_free(ptr: *mut u8) {
@@ -439,47 +443,70 @@ unsafe fn res_free(ptr: *mut u8) {
     }
 }
 
-pub(crate) fn fs_open(file: &mut FsFile, path: &[u8], flags: u8) -> i32 {
-    *file = [0; 0x2C];
-    stock!(symbols::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(file, path.as_ptr(), flags)
+pub(crate) fn fs_open(file: *mut FsFile, path: *const u8, flags: u8) -> i32 {
+    let _ = stock!(symbols::STOCK_MEMSET, fn(*mut FsFile, i32, usize) -> *mut c_void)(file, 0, 0x2C);
+    stock!(symbols::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(file, path, flags)
 }
 
-pub(crate) fn fs_close(file: &mut FsFile) {
+pub(crate) fn fs_close(file: *mut FsFile) {
     let _ = stock!(symbols::FS_CLOSE, fn(*mut FsFile) -> i32)(file);
 }
 
-fn fs_read_exact(file: &mut FsFile, mut buf: &mut [u8]) -> bool {
+fn fs_read_exact(file: *mut FsFile, mut ptr: *mut u8, mut len: usize) -> bool {
     let f = stock!(symbols::FS_READ, fn(*mut FsFile, *mut u8, usize) -> i32);
-    while !buf.is_empty() {
-        let n = f(file, buf.as_mut_ptr(), buf.len());
+    while len > 0 {
+        let n = f(file, ptr, len);
         if n <= 0 {
             return false;
         }
-        buf = &mut buf[n as usize..];
+        ptr = unsafe { ptr.add(n as usize) };
+        len -= n as usize;
     }
     true
 }
 
-pub(crate) fn fs_write(file: &mut FsFile, buf: &[u8]) -> i32 {
-    stock!(symbols::FS_WRITE, fn(*mut FsFile, *const u8, usize) -> i32)(
-        file,
-        buf.as_ptr(),
-        buf.len(),
-    )
+/// Shared file writer used by Crash Guard, BLE `CMD_PUSH`, and BLE `CMD_MSG`.
+/// `flags`: bit0 = unlink on offset==0, bit1 = fs_sync before close.
+pub(crate) fn fs_write_file(path: *const u8, offset: u32, data: &[u8], flags: u8) -> i8 {
+    if (flags & 1) != 0 && offset == 0 {
+        fs_unlink(path);
+    }
+    let mut file = core::mem::MaybeUninit::<FsFile>::uninit();
+    if fs_open(file.as_mut_ptr(), path, symbols::FS_O_WRITE | symbols::FS_O_CREATE) < 0 {
+        return -5;
+    }
+    let mut status = 0i8;
+    if offset > 0
+        && stock!(symbols::FS_SEEK, fn(*mut FsFile, i32, i32) -> i32)(file.as_mut_ptr(), offset as i32, 0)
+            < 0
+    {
+        status = -5;
+    }
+    if status == 0 && !data.is_empty() {
+        let n = stock!(symbols::FS_WRITE, fn(*mut FsFile, *const u8, usize) -> i32)(
+            file.as_mut_ptr(),
+            data.as_ptr(),
+            data.len(),
+        );
+        if n != data.len() as i32 {
+            status = -5;
+        }
+    }
+    if status == 0 && (flags & 2) != 0 {
+        let _ = stock!(symbols::FS_SYNC, fn(*mut FsFile) -> i32)(file.as_mut_ptr());
+    }
+    fs_close(file.as_mut_ptr());
+    status
 }
 
-pub(crate) fn fs_sync(file: &mut FsFile) -> i32 {
-    stock!(symbols::FS_SYNC, fn(*mut FsFile) -> i32)(file)
+pub(crate) fn fs_unlink(path: *const u8) {
+    let _ = stock!(symbols::FS_UNLINK, fn(*const u8) -> i32)(path);
 }
 
-pub(crate) fn fs_unlink(path: &[u8]) {
-    let _ = stock!(symbols::FS_UNLINK, fn(*const u8) -> i32)(path.as_ptr());
-}
-
-pub(crate) fn fs_exists(path: &[u8]) -> bool {
-    let mut file: FsFile = [0; 0x2C];
-    if fs_open(&mut file, path, symbols::FS_O_READ) >= 0 {
-        fs_close(&mut file);
+pub(crate) fn fs_exists(path: *const u8) -> bool {
+    let mut file = core::mem::MaybeUninit::<FsFile>::uninit();
+    if fs_open(file.as_mut_ptr(), path, symbols::FS_O_READ) >= 0 {
+        fs_close(file.as_mut_ptr());
         true
     } else {
         false
@@ -490,12 +517,10 @@ fn local_style(obj: Obj, prop: u32, val: u32) {
     stock!(symbols::LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32) -> ())(obj, prop, val, 0);
 }
 
-// --- Built-in XIP fallback / Crash Guard safe-mode screen ---
-
 unsafe fn layout_fallback(
     view_id: u16,
     view_data: *mut *mut c_void,
-    sess: &mut StubSession,
+    s: &mut StubSession,
 ) -> i32 {
     let disp = unsafe { *view_data };
     let scr = stock!(symbols::LV_DISP_GET_SCR_ACT, fn(*mut c_void) -> Obj)(disp);
@@ -503,30 +528,33 @@ unsafe fn layout_fallback(
         return -12;
     }
 
-    let is_guard = sess.mode == MODE_CRASH_GUARD;
-    let header_text: &[u8] = match sess.mode {
-        MODE_CRASH_GUARD => b"CRASH GUARD SAFE\0",
-        MODE_FALLBACK_BAD => b"LOADER CRC/ERR\0",
-        _ => b"WP1 SENSORS\0",
+    let (header_text, title_color): (*const u8, u16) = match s.mode {
+        MODE_CRASH_GUARD => (b"CRASH GUARD SAFE\0".as_ptr(), GUARD_RED),
+        MODE_FALLBACK_BAD => (b"LOADER CRC/ERR\0".as_ptr(), ACCENT_MINT),
+        _ => (b"WP1 SAFE MODE\0".as_ptr(), ACCENT_MINT),
     };
-    let title_color = if is_guard { GUARD_RED } else { ACCENT_MINT };
 
-    let s = &mut sess.fallback;
     let font_rc = stock!(symbols::LVGL_BITMAP_FONT_OPEN, fn(*mut u32, u32) -> i32)(
         s.font.as_mut_ptr(),
         symbols::FONT_PATH_32,
     );
     s.font_open = (font_rc == 0) as u32;
 
-    init_panel_style(s.style_bg.as_mut_ptr(), BG_SLATE);
-    init_panel_style(s.style_card.as_mut_ptr(), CARD_NAVY);
-    init_text_style(s.style_title.as_mut_ptr(), s, title_color, LV_TEXT_ALIGN_CENTER);
-    init_text_style(s.style_body.as_mut_ptr(), s, TEXT_WHITE, LV_TEXT_ALIGN_LEFT);
-    init_text_style(s.style_hint.as_mut_ptr(), s, TEXT_MUTED, LV_TEXT_ALIGN_CENTER);
+    stock!(symbols::LV_STYLE_INIT, fn(*mut u32) -> ())(s.style_text.as_mut_ptr());
+    if s.font_open != 0 {
+        stock!(symbols::LV_STYLE_SET_TEXT_FONT, fn(*mut u32, *const u32) -> ())(
+            s.style_text.as_mut_ptr(),
+            s.font.as_ptr(),
+        );
+    }
+    stock!(symbols::LV_STYLE_SET_TEXT_OPA, fn(*mut u32, u8) -> ())(s.style_text.as_mut_ptr(), 0xFF);
+    stock!(symbols::LV_STYLE_SET_TEXT_ALIGN, fn(*mut u32, u8) -> ())(
+        s.style_text.as_mut_ptr(),
+        LV_TEXT_ALIGN_CENTER,
+    );
 
     let root = stock!(symbols::LV_OBJ_CREATE, fn(Obj) -> Obj)(scr);
     if root.is_null() {
-        unsafe { delete_fallback(s) };
         return -12;
     }
     s.root = root;
@@ -536,232 +564,30 @@ unsafe fn layout_fallback(
         symbols::SCREEN_HEIGHT as i32,
     );
     stock!(symbols::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(root, LV_ALIGN_CENTER, 0, 0);
-    stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(
-        root,
-        s.style_bg.as_ptr(),
-        0,
-    );
+    local_style(root, LV_STYLE_BG_COLOR, BG_SLATE as u32);
+    local_style(root, LV_STYLE_BG_OPA, 0xFF);
 
-    let title = make_label(root, 12, 28, 386, 44, s.style_title.as_ptr());
-    if !title.is_null() {
-        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(title, header_text.as_ptr());
+    let labels: [(i32, u16, *const u8); 2] = [
+        (160, title_color, header_text),
+        (240, TEXT_MUTED, b"PUSH LOADER\nSIDE: EXIT\0".as_ptr()),
+    ];
+    for (y, col, txt) in labels {
+        let lbl = stock!(symbols::LV_LABEL_CREATE, fn(Obj) -> Obj)(root);
+        if !lbl.is_null() {
+            stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(lbl, 12, y);
+            stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(lbl, 386, 88);
+            stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(
+                lbl,
+                s.style_text.as_ptr(),
+                0,
+            );
+            local_style(lbl, LV_STYLE_TEXT_COLOR, col as u32);
+            stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(lbl, txt);
+        }
     }
-
-    let accel_card = make_card(root, 24, 92, 362, 168, s.style_card.as_ptr());
-    if !accel_card.is_null() {
-        s.accel_label = make_label(accel_card, 16, 16, 330, 136, s.style_body.as_ptr());
-    }
-
-    let hr_card = make_card(root, 24, 278, 362, 136, s.style_card.as_ptr());
-    if !hr_card.is_null() {
-        s.hr_label = make_label(hr_card, 16, 16, 330, 104, s.style_body.as_ptr());
-    }
-
-    let hint = make_label(root, 20, 436, 370, 40, s.style_hint.as_ptr());
-    if !hint.is_null() {
-        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(
-            hint,
-            b"SIDE BTN: EXIT\0".as_ptr(),
-        );
-    }
-
-    wp1_set_hr_enabled(1);
-    update_sensor_labels(s);
-
-    let ui_ptr = s as *mut FallbackUi as Obj;
-    s.timer = stock!(symbols::LV_TIMER_CREATE, fn(extern "C" fn(Obj), u32, Obj) -> Obj)(
-        refresh_timer_cb,
-        REFRESH_MS,
-        ui_ptr,
-    );
 
     stock!(symbols::UI_VIEW_PAINT, fn(u16) -> i32)(view_id);
     0
-}
-
-unsafe fn delete_fallback(s: &mut FallbackUi) {
-    if !s.timer.is_null() {
-        stock!(symbols::LV_TIMER_DEL, fn(Obj) -> ())(s.timer);
-        s.timer = null_mut();
-    }
-    wp1_set_hr_enabled(0);
-
-    if !s.root.is_null() {
-        stock!(symbols::LV_OBJ_DEL, fn(Obj) -> ())(s.root);
-        s.root = null_mut();
-    }
-
-    for style in [
-        s.style_bg.as_mut_ptr(),
-        s.style_card.as_mut_ptr(),
-        s.style_title.as_mut_ptr(),
-        s.style_body.as_mut_ptr(),
-        s.style_hint.as_mut_ptr(),
-    ] {
-        stock!(symbols::LV_STYLE_RESET, fn(*mut u32) -> ())(style);
-    }
-
-    if s.font_open != 0 {
-        stock!(symbols::LVGL_BITMAP_FONT_CLOSE, fn(*mut u32) -> ())(s.font.as_mut_ptr());
-        s.font_open = 0;
-    }
-}
-
-extern "C" fn refresh_timer_cb(timer: Obj) {
-    if timer.is_null() {
-        return;
-    }
-    let st = unsafe { *(timer as *const Obj).add(3) } as *mut FallbackUi;
-    if !st.is_null() {
-        update_sensor_labels(unsafe { &mut *st });
-    }
-}
-
-fn init_panel_style(style: *mut u32, color565: u16) {
-    stock!(symbols::LV_STYLE_INIT, fn(*mut u32) -> ())(style);
-    stock!(symbols::LV_STYLE_SET_BG_COLOR, fn(*mut u32, u16) -> ())(style, color565);
-    stock!(symbols::LV_STYLE_SET_BG_OPA, fn(*mut u32, u8) -> ())(style, 0xFF);
-}
-
-fn init_text_style(style: *mut u32, s: &FallbackUi, color565: u16, align: u8) {
-    stock!(symbols::LV_STYLE_INIT, fn(*mut u32) -> ())(style);
-    if s.font_open != 0 {
-        stock!(symbols::LV_STYLE_SET_TEXT_FONT, fn(*mut u32, *const u32) -> ())(
-            style,
-            s.font.as_ptr(),
-        );
-    }
-    stock!(symbols::LV_STYLE_SET_TEXT_COLOR, fn(*mut u32, u16) -> ())(style, color565);
-    stock!(symbols::LV_STYLE_SET_TEXT_OPA, fn(*mut u32, u8) -> ())(style, 0xFF);
-    stock!(symbols::LV_STYLE_SET_TEXT_ALIGN, fn(*mut u32, u8) -> ())(style, align);
-}
-
-fn make_card(parent: Obj, x: i32, y: i32, w: i32, h: i32, style: *const u32) -> Obj {
-    let o = stock!(symbols::LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
-    if !o.is_null() {
-        stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(o, x, y);
-        stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(o, w, h);
-        stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(o, style, 0);
-    }
-    o
-}
-
-fn make_label(parent: Obj, x: i32, y: i32, w: i32, h: i32, style: *const u32) -> Obj {
-    let l = stock!(symbols::LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
-    if !l.is_null() {
-        stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(l, x, y);
-        stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(l, w, h);
-        stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(l, style, 0);
-    }
-    l
-}
-
-fn update_sensor_labels(s: &mut FallbackUi) {
-    let mut xyz = [0.0f32; 3];
-    let _ = wp1_read_accel_xyz(&mut xyz);
-
-    let mut w = BufWriter::new(&mut s.accel_buf);
-    w.str(b"STK8321 ACCEL\nX ");
-    w.fixed2(xyz[0]);
-    w.str(b"\nY ");
-    w.fixed2(xyz[1]);
-    w.str(b"  Z ");
-    w.fixed2(xyz[2]);
-    w.finish();
-    if !s.accel_label.is_null() {
-        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(
-            s.accel_label,
-            s.accel_buf.as_ptr(),
-        );
-    }
-
-    let hr_on = unsafe { core::ptr::read_volatile(symbols::HR_FLAG_SRAM as *const u8) & 1 };
-    let mut rec_ptr: *const u8 = core::ptr::null();
-    let hr_rc = stock!(symbols::PROP_HR_GET, fn(*mut *const u8) -> i32)(&mut rec_ptr);
-    let (bpm, valid) = if hr_rc >= 0 && !rec_ptr.is_null() {
-        unsafe {
-            (
-                *rec_ptr.add(0x123),
-                core::ptr::read_unaligned(rec_ptr.add(0x124) as *const u16),
-            )
-        }
-    } else {
-        (0, 0)
-    };
-
-    let mut hw = BufWriter::new(&mut s.hr_buf);
-    hw.str(b"VC9202 HR: ");
-    hw.str(if hr_on != 0 { b"ON\nBPM " } else { b"OFF\nBPM " });
-    hw.uint(bpm as u32);
-    hw.str(b"  N ");
-    hw.uint(valid as u32);
-    hw.finish();
-    if !s.hr_label.is_null() {
-        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(
-            s.hr_label,
-            s.hr_buf.as_ptr(),
-        );
-    }
-}
-
-struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    pos: usize,
-}
-
-impl<'a> BufWriter<'a> {
-    fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-    fn byte(&mut self, b: u8) {
-        if self.pos + 1 < self.buf.len() {
-            self.buf[self.pos] = b;
-            self.pos += 1;
-        }
-    }
-    fn str(&mut self, s: &[u8]) {
-        for &b in s {
-            self.byte(b);
-        }
-    }
-    fn uint(&mut self, mut v: u32) {
-        let mut tmp = [0u8; 10];
-        let mut n = 0;
-        if v == 0 {
-            self.byte(b'0');
-            return;
-        }
-        while v > 0 && n < tmp.len() {
-            tmp[n] = b'0' + (v % 10) as u8;
-            v /= 10;
-            n += 1;
-        }
-        while n > 0 {
-            n -= 1;
-            self.byte(tmp[n]);
-        }
-    }
-    fn fixed2(&mut self, val: f32) {
-        let scaled = if val >= 0.0 {
-            (val * 100.0 + 0.5) as i32
-        } else {
-            (val * 100.0 - 0.5) as i32
-        };
-        let mag = if scaled < 0 {
-            self.byte(b'-');
-            scaled.unsigned_abs()
-        } else {
-            scaled as u32
-        };
-        self.uint(mag / 100);
-        self.byte(b'.');
-        let frac = mag % 100;
-        self.byte(b'0' + (frac / 10) as u8);
-        self.byte(b'0' + (frac % 10) as u8);
-    }
-    fn finish(&mut self) {
-        self.buf[self.pos] = 0;
-    }
 }
 
 #[panic_handler]

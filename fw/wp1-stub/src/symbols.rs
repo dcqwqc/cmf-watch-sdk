@@ -5,9 +5,14 @@
 pub const SCREEN_WIDTH: u16 = 410;
 pub const SCREEN_HEIGHT: u16 = 502;
 
-/// Appended XIP flash origin directly after stock `app.bin` (`0x19B880` bytes).
-pub const STUB_ORIGIN: u32 = 0x1019_B880;
-pub const STUB_MAX_BYTES: u32 = 0x4780;
+/// In-place XIP flash cave between the vector table (0x10000200..0x10000340) and 0x10001000.
+pub const STUB_ORIGIN: u32 = 0x1000_0340;
+pub const STUB_MAX_BYTES: u32 = 0x0CC0;
+
+/// Stock ROM/app memory & CRC-32 helpers (Thumb bit set) to keep the stub inside the 0xCC0 cave.
+pub const STOCK_MEMCPY: u32 = 0x1013_271B;
+pub const STOCK_MEMSET: u32 = 0x1013_2723;
+pub const STOCK_CRC32: u32 = 0x100A_4C11;
 
 /// Free custom view ID reserved for WP1 Custom Apps (lazy-entry only; never runs at boot).
 pub const CUSTOM_VIEW_ID: u16 = 0x00F0;

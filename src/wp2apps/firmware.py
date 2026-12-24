@@ -198,22 +198,29 @@ GUARD_WP3 = (
     (0x1015533A, 0x100BA94C, FORCED_REBOOT),
     (0x100D58B2, 0x100D48B4, WF_PARSE),
 )
-# Watch Pro 1 D395 (ats3085c_jx_watch_ext_nor_max) 11.0.0.57 (docs/recon-wp1.md): lazy-entry stub and relocated
-# view table appended at the end of stock app.bin inside the 0x1A0000-byte fw0_sys partition (0x4780 bytes available).
+# Watch Pro 1 D395 (ats3085c_jx_watch_ext_nor_max) 11.0.0.57 (docs/recon-wp1.md): exact-size in-place stub
+# placed inside the verified 3,264-byte (0xCC0) 0xFF alignment cave between the 80-entry vector table
+# (0x10000200..0x10000340) and 0x10001000. Keeps app.bin at exact stock size (0x19B880) and TEMP.bin at exact
+# stock size (0x1A4200) so physical D395 fw0_temp accepts the AOTA without partition growth.
 WP1_STOCK_SHA256_PREFIX = "c1575158e9c741df"
 WP1_NOR_APP_SIZE = 0x1A0000
-WP1_STUB_OFFSET = 0x19B880
-WP1_STUB_MAX = WP1_NOR_APP_SIZE - WP1_STUB_OFFSET
+WP1_STOCK_APP_SIZE = 0x19B880
+WP1_STOCK_ACTH_SIZE = 0x19B4A0
+WP1_STUB_OFFSET = 0x000340
+WP1_STUB_MAX = 0x000CC0
 WP1_SCREEN_W, WP1_SCREEN_H = 410, 502
 WP1_VIEW_TABLE, WP1_VIEW_TABLE_END = 0x10037198, 0x10037BE8
 # 0x100CFAB4 (service table end) and 0x100D86E8 (init pointer table start) share the same boundary values and must NOT
-# be patched; only ui_view_create's view-table loop at 0x10114CD6..0x10114CD8 loads these literals.
+# be patched; ui_view_create's boundary literals (0x10114EFC/0x10114F00) stay untouched in exact-size mode.
 WP1_VIEW_START_LITERALS = (0x10114EFC,)
 WP1_VIEW_END_LITERALS = (0x10114F00,)
 WP1_VIEW_ID = 0x00F0
 WP1_VIEW_ORDER = 0x0102
 WP1_APPLIST_VIEW_REC = 0x10037498
 WP1_STOCK_APPLIST_PROC = 0x10054A71
+# Unused stock `test_longview` (id=0x0023, 0 external refs) replaced in place with `wp1_app_view` (id=0x00F0).
+WP1_TEST_LONGVIEW_REC = 0x100374C8
+WP1_STOCK_TEST_LONGVIEW = VIEW_RECORD.pack(0x10166EB5, 0x10125B73, 0, 0, 0x0023, 0x0102, 410, 1004)
 # `bl wewear_ble_read_payload` in wewear_ble_dispatcher's unknown-cmd branch (docs/recon-wp1.md Section 8).
 WP1_BLE_CALL, WP1_STOCK_BLE_READ = 0x1008D268, 0x10088ED8
 WP1_STUB_HEADER = struct.Struct("<4sIHHHHIIII")
@@ -767,21 +774,24 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
 
 
 def patch_wp1(app: bytes, stub: bytes) -> bytes:
-    """Watch Pro 1 (D395 / 11.0.0.57): appends fw/wp1-stub at WP1_STUB_OFFSET, relocates the stock view table with
-    lazy-entry view 0x00F0, and recomputes ACTH checksums. Stock boot, watch face, and BLE OTA stay untouched."""
+    """Watch Pro 1 (D395 / 11.0.0.57): places fw/wp1-stub in place inside the 0x10000340..0x10001000 0xFF
+    alignment cave, hooks applist_view (0x0012) and replaces unused test_longview (0x0023) with lazy-entry
+    view 0x00F0 in place, and recomputes ACTH checksums while keeping exact stock app.bin size (0x19B880)."""
     if not hashlib.sha256(app).hexdigest().startswith(WP1_STOCK_SHA256_PREFIX):
         raise ValueError("not the stock D395 11.0.0.57 app.bin (sha256 mismatch)")
     out = bytearray(app)
     add_stub_wp1(out, stub)
-    fix_acth(out)
+    fix_acth(out, size=WP1_STOCK_ACTH_SIZE)
     check_acth(out, max_len=WP1_NOR_APP_SIZE)
+    if len(out) != WP1_STOCK_APP_SIZE:
+        raise ValueError(f"patched wp1 app.bin size {len(out):#x} != exact stock {WP1_STOCK_APP_SIZE:#x}")
     return bytes(out)
 
 
 def add_stub_wp1(out: bytearray, stub: bytes) -> None:
-    """Validates a WP1S stub header (fw/wp1-stub), appends it at WP1_STUB_OFFSET, appends a relocated copy of the
-    110-entry stock view table plus view 0x00F0 (hooking applist_view 0x0012 in header v2), and updates
-    ui_view_create's table-boundary literals."""
+    """Validates a WP1S stub header (fw/wp1-stub), writes it into the 0x000340..0x001000 0xFF cave in place,
+    hooks applist_view (0x0012) and replaces unused test_longview (0x0023) with view 0x00F0 in the stock view
+    table, and patches WP1_BLE_CALL for header v3. Keeps app.bin exact stock size (0x19B880)."""
     if len(stub) < WP1_STUB_HEADER.size:
         raise ValueError("bad wp1 stub header")
     magic, version, width, height, view_id, reserved, view_proc, view_name, read_accel, set_hr = (
@@ -793,6 +803,8 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
     hdr_fmt = WP1_HEADERS[version]
     if len(stub) < hdr_fmt.size:
         raise ValueError("bad wp1 stub header")
+    if len(stub) > WP1_STUB_MAX:
+        raise ValueError(f"wp1 stub takes {len(stub):#x} bytes; cave limit is {WP1_STUB_MAX:#x}")
     applist_proc = WP1_STUB_HEADER_V2.unpack_from(stub)[10] if version >= 2 else 0
     ble_default, ble_handle = WP1_STUB_HEADER_V3.unpack_from(stub)[11:13] if version >= 3 else (0, 0)
     base = APP_VBASE + WP1_STUB_OFFSET
@@ -805,29 +817,25 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
         raise ValueError("bad wp1 stub header: code pointer outside stub")
     if not base <= view_name < base + len(stub):
         raise ValueError("bad wp1 stub header: view_name outside stub")
-    if len(out) != WP1_STUB_OFFSET:
-        raise ValueError(f"wp1 app.bin is {len(out):#x} bytes; the stub goes at {WP1_STUB_OFFSET:#x}")
-    out += stub
-    out += bytes(-len(out) % 8)
-    table = APP_VBASE + len(out)
-    table_off = len(out)
-    out += out[WP1_VIEW_TABLE - APP_VBASE:WP1_VIEW_TABLE_END - APP_VBASE]
+    if len(out) != WP1_STOCK_APP_SIZE:
+        raise ValueError(f"wp1 app.bin is {len(out):#x} bytes; expected exact stock {WP1_STOCK_APP_SIZE:#x}")
+    cave = out[WP1_STUB_OFFSET:WP1_STUB_OFFSET + WP1_STUB_MAX]
+    if any(b != 0xFF for b in cave):
+        raise ValueError("wp1 0x340..0x1000 alignment cave is not untouched 0xFF")
+    out[WP1_STUB_OFFSET:WP1_STUB_OFFSET + len(stub)] = stub
     if applist_proc:
-        applist_proc_off = table_off + (WP1_APPLIST_VIEW_REC - WP1_VIEW_TABLE) + 4
-        if struct.unpack_from("<I", out, applist_proc_off)[0] != WP1_STOCK_APPLIST_PROC:
-            raise ValueError("unexpected stock applist_view proc in relocated WP1 view table")
-        struct.pack_into("<I", out, applist_proc_off, applist_proc)
-    out += VIEW_RECORD.pack(view_name, view_proc, 0, 0, view_id, WP1_VIEW_ORDER, width, height)
-    view_end = APP_VBASE + len(out)
-    out += bytes(-len(out) % 4)
-    if len(out) - WP1_STUB_OFFSET > WP1_STUB_MAX:
-        raise ValueError(
-            f"wp1 stub and view table take {len(out) - WP1_STUB_OFFSET:#x} bytes; the limit is {WP1_STUB_MAX:#x}"
+        put(
+            out,
+            WP1_APPLIST_VIEW_REC + 4,
+            struct.pack("<I", WP1_STOCK_APPLIST_PROC),
+            struct.pack("<I", applist_proc),
         )
-    for lit in WP1_VIEW_START_LITERALS:
-        put(out, lit, struct.pack("<I", WP1_VIEW_TABLE), struct.pack("<I", table))
-    for lit in WP1_VIEW_END_LITERALS:
-        put(out, lit, struct.pack("<I", WP1_VIEW_TABLE_END), struct.pack("<I", view_end))
+    put(
+        out,
+        WP1_TEST_LONGVIEW_REC,
+        WP1_STOCK_TEST_LONGVIEW,
+        VIEW_RECORD.pack(view_name, view_proc, 0, 0, view_id, WP1_VIEW_ORDER, width, height),
+    )
     if ble_default:
         put(
             out,
