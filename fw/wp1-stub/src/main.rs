@@ -284,7 +284,9 @@ unsafe fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
             s.loader_entry = entry_off;
             s.mode = MODE_LOADER_RAM;
 
-            // Arm Crash Guard before jumping into relocated RAM code.
+            // Arm Crash Guard before jumping into relocated RAM code. The loader (or fallback
+            // on early return) clears /NOR:/WP1BOOT.FLG only after UI/BLE init completes;
+            // a hard crash/hang leaves the flag set so the next boot enters XIP safe mode.
             let armed = arm_crash_guard();
             let entry: LoaderMain =
                 unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
@@ -294,11 +296,11 @@ unsafe fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
                 view_data as *mut u8,
                 &mut s.loader_ctx,
             );
-            if armed {
-                fs_unlink(GUARD_PATH);
-            }
             if rc == 0 {
                 return 0;
+            }
+            if armed {
+                fs_unlink(GUARD_PATH);
             }
             // Loader reported layout failure: release RAM block and fall back cleanly.
             unsafe { res_free(block) };

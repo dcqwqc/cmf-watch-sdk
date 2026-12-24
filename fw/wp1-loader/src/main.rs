@@ -459,7 +459,22 @@ unsafe fn layout_loader(
     scan_app_slots(s);
     build_launcher_ui(s);
     stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(view_id);
+    // Clear stub boot Crash Guard only after UI + BLE channel initialization has completed.
+    clear_boot_guard();
     0
+}
+
+fn clear_boot_guard() {
+    let mut file: FsFile = [0; 0x2C];
+    if stock!(api::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(
+        &mut file,
+        b"/NOR:/WP1BOOT.FLG\0".as_ptr(),
+        api::FS_O_READ,
+    ) >= 0
+    {
+        let _ = stock!(api::FS_CLOSE, fn(*mut FsFile) -> i32)(&mut file);
+        let _ = stock!(api::FS_UNLINK, fn(*const u8) -> i32)(b"/NOR:/WP1BOOT.FLG\0".as_ptr());
+    }
 }
 
 unsafe fn delete_loader(ctx_slot: *mut *mut c_void) {

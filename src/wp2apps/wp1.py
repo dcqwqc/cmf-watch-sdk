@@ -31,6 +31,7 @@ CMD_PUSH = 0x90A1
 CMD_DELETE = 0x90A2
 CMD_MOTOR = 0x90A3
 CMD_OPEN = 0x90A4
+CMD_MSG = 0x90A5
 
 SLOT_LOADER = 0xFF
 SLOT_CLEAR_GUARDS = 0xFE
@@ -520,3 +521,18 @@ class Wp1BleClient:
 
     async def open_apps(self) -> None:
         parse_status(await self._request(CMD_OPEN))
+
+    async def send_msg(self, text: str) -> None:
+        raw = text.encode("utf-8")
+        if len(raw) > MAX_CHUNK:
+            raise ValueError(f"message exceeds {MAX_CHUNK} bytes")
+        parse_status(await self._request(CMD_MSG, b"\x01" + raw))
+
+    async def poll_msg(self) -> bytes:
+        reply = await self._request(CMD_MSG, b"\x02")
+        if len(reply) < 4 or reply[:4] != b"WP1M":
+            raise ValueError(f"unexpected WP1 MSG reply {reply!r}")
+        return reply[4:]
+
+    async def clear_msg(self) -> None:
+        parse_status(await self._request(CMD_MSG, b"\x03"))

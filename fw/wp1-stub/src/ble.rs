@@ -14,12 +14,17 @@ pub const CMD_PUSH: u16 = 0x90A1;
 pub const CMD_DELETE: u16 = 0x90A2;
 pub const CMD_MOTOR: u16 = 0x90A3;
 pub const CMD_OPEN: u16 = 0x90A4;
+pub const CMD_MSG: u16 = 0x90A5;
 
 const SLOT_LOADER: u8 = 0xFF;
 const SLOT_CLEAR_GUARDS: u8 = 0xFE;
 const MAX_CHUNK: usize = 240;
 /// Hard per-slot write ceiling (128 KiB) so custom OS shells/apps fit while malformed BLE writes cannot exhaust /NOR:/.
 const MAX_SLOT_BYTES: u32 = 0x20000;
+const MSG_MAILBOX_MAX: usize = 240;
+
+static MSG_INBOX_PATH: &[u8] = b"/NOR:/WP1MSG.IN\0";
+static MSG_OUTBOX_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 
 macro_rules! stock {
     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
@@ -41,7 +46,7 @@ extern "C" fn wp1_ble_c(buf: *mut u8, len: u32, frame: *const u8) -> i32 {
         return rc;
     }
     let cmd_id = unsafe { core::ptr::read_unaligned(frame.add(9) as *const u16) };
-    if !(CMD_INFO..=CMD_OPEN).contains(&cmd_id) {
+    if !(CMD_INFO..=CMD_MSG).contains(&cmd_id) {
         return 0;
     }
     let payload = unsafe { core::slice::from_raw_parts(buf, (len as usize).min(512)) };
@@ -90,6 +95,7 @@ fn handle_command(cmd_id: u16, payload: &[u8], out: &mut [u8]) -> usize {
             );
             write_status(out, 0)
         }
+        CMD_MSG => cmd_msg(payload, out),
         _ => 0,
     }
 }
@@ -234,6 +240,56 @@ fn cmd_delete(payload: &[u8]) -> i8 {
     };
     crate::fs_unlink(path);
     0
+}
+
+fn cmd_msg(payload: &[u8], out: &mut [u8]) -> usize {
+    if payload.is_empty() {
+        return write_status(out, -22);
+    }
+    match payload[0] {
+        // 0x01: host -> watch message (writes /NOR:/WP1MSG.IN)
+        0x01 => {
+            let msg = &payload[1..];
+            if msg.len() > MSG_MAILBOX_MAX {
+                return write_status(out, -22);
+            }
+            crate::fs_unlink(MSG_INBOX_PATH);
+            let mut file: FsFile = [0; 0x2C];
+            if crate::fs_open(&mut file, MSG_INBOX_PATH, symbols::FS_O_WRITE | symbols::FS_O_CREATE) < 0 {
+                return write_status(out, -5);
+            }
+            let written = if msg.is_empty() { 0 } else { crate::fs_write(&mut file, msg) };
+            let _ = crate::fs_sync(&mut file);
+            crate::fs_close(&mut file);
+            write_status(out, if written == msg.len() as i32 { 0 } else { -5 })
+        }
+        // 0x02: host polls watch outbox (/NOR:/WP1MSG.OUT) -> "WP1M" + bytes (max 60 B)
+        0x02 => {
+            if out.len() < 4 {
+                return 0;
+            }
+            out[0..4].copy_from_slice(b"WP1M");
+            let mut file: FsFile = [0; 0x2C];
+            if crate::fs_open(&mut file, MSG_OUTBOX_PATH, symbols::FS_O_READ) < 0 {
+                return 4;
+            }
+            let cap = (out.len() - 4).min(60);
+            let n = stock!(symbols::FS_READ, fn(*mut FsFile, *mut u8, usize) -> i32)(
+                &mut file,
+                out[4..].as_mut_ptr(),
+                cap,
+            );
+            crate::fs_close(&mut file);
+            4 + (n.max(0) as usize)
+        }
+        // 0x03: clear both mailboxes
+        0x03 => {
+            crate::fs_unlink(MSG_INBOX_PATH);
+            crate::fs_unlink(MSG_OUTBOX_PATH);
+            write_status(out, 0)
+        }
+        _ => write_status(out, -22),
+    }
 }
 
 /// `CMD_MOTOR` payload: `[0]=strength (0..255), [1]=pattern`.

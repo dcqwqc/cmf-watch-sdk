@@ -636,6 +636,9 @@ def parser():
         ("clear-guards", "Clear stale /NOR:/WP1BOOT.FLG and /NOR:/WP1APP.FLG Crash Guard markers"),
         ("motor", "Pulse the WP1 vibration motor"),
         ("open", "Open WP1 Custom Apps view (0x00F0)"),
+        ("send-msg", "Send a UTF-8 message to /NOR:/WP1MSG.IN over BLE (0x90A5)"),
+        ("poll-msg", "Poll watch outbox /NOR:/WP1MSG.OUT over BLE (0x90A5)"),
+        ("clear-msg", "Clear /NOR:/WP1MSG.IN and /NOR:/WP1MSG.OUT mailboxes"),
     ):
         sub = wp1_actions.add_parser(name, help=help_)
         if name == "audit":
@@ -655,6 +658,8 @@ def parser():
         if name == "motor":
             sub.add_argument("--strength", type=int, default=220)
             sub.add_argument("--pattern", type=int, default=0)
+        if name == "send-msg":
+            sub.add_argument("text")
         sub.set_defaults(handler=cmd_wp1_ble)
     return top
 
@@ -675,7 +680,7 @@ def cmd_wp1_ble(args):
         return
 
     async def run():
-        async with blegatt.BleGatt(args.address) as gatt:
+        async with blegatt.gatt_over_ble(args.address, name="CMF Watch Pro") as gatt:
             client = wp1.Wp1BleClient(gatt)
             await client.attach()
             if args.action == "info":
@@ -710,6 +715,15 @@ def cmd_wp1_ble(args):
             elif args.action == "open":
                 await client.open_apps()
                 print("opened WP1 Custom Apps view (0x00F0)")
+            elif args.action == "send-msg":
+                await client.send_msg(args.text)
+                print("sent WP1 mailbox message")
+            elif args.action == "poll-msg":
+                data = await client.poll_msg()
+                print(json.dumps({"bytes": len(data), "text": data.decode("utf-8", "replace")}))
+            elif args.action == "clear-msg":
+                await client.clear_msg()
+                print("cleared WP1 mailboxes")
     asyncio.run(run())
 
 
