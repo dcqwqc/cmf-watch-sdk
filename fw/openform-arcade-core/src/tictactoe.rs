@@ -1,8 +1,9 @@
 //! Tic-Tac-Toe — anti-aliased geometric X/O marks, unbeatable Minimax AI + 2P pass-and-play.
 
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame};
+use crate::safe::{draw_bottom_pills, hit_bottom_pills, EDGE_LEFT, EDGE_RIGHT};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const LINES: [[usize; 3]; 8] = [
     [0, 1, 2], [3, 4, 5], [6, 7, 8],
@@ -109,9 +110,9 @@ impl TicTacToe {
         let tx = input.touch_x as i32;
         let ty = input.touch_y as i32;
 
-        // Bottom bar: AI/2P toggle | NEW
-        if ty >= 442 {
-            if tx < self.w / 2 {
+        // Corner-safe bottom bar: AI/2P toggle | NEW
+        if let Some(btn) = hit_bottom_pills(tx, ty) {
+            if btn == 0 {
                 self.vs_ai = !self.vs_ai;
                 self.score_x = 0;
                 self.score_o = 0;
@@ -125,10 +126,10 @@ impl TicTacToe {
             return HapticCue::Tap;
         }
 
-        // 3x3 board at x=43..367 (324 px), y=86..410 (324 px) -> 108 px cells
-        let bx = 43;
-        let by = 86;
-        let cell = 108;
+        // 3x3 board at x=46..364 (318 px), y=88..406 (318 px) -> 106 px cells (100% corner-safe)
+        let bx = 46;
+        let by = 88;
+        let cell = 106;
         if tx >= bx && tx < bx + cell * 3 && ty >= by && ty < by + cell * 3 {
             let c = ((tx - bx) / cell) as usize;
             let r = ((ty - by) / cell) as usize;
@@ -170,9 +171,9 @@ impl TicTacToe {
         self.dirty = false;
         surf.clear(skin.bg);
 
-        // Score strip
-        surf.text(44, 28, 2, skin.ink, b"X");
-        surf.number_centered(78, 28, 2, skin.muted, self.score_x);
+        // Corner-safe score strip (x=78..332)
+        surf.text(EDGE_LEFT, 28, 2, skin.ink, b"X");
+        surf.number_centered(EDGE_LEFT + 32, 28, 2, skin.muted, self.score_x);
         let status: &[u8] = match self.winner {
             1 => b"X WINS",
             2 => b"O WINS",
@@ -181,13 +182,13 @@ impl TicTacToe {
             _ => b"O TURN",
         };
         surf.text_centered(self.w / 2, 28, 2, skin.ink, status);
-        surf.text(self.w - 94, 28, 2, skin.muted, b"O");
-        surf.number_centered(self.w - 58, 28, 2, skin.muted, self.score_o);
+        surf.text(EDGE_RIGHT - 48, 28, 2, skin.muted, b"O");
+        surf.number_centered(EDGE_RIGHT - 16, 28, 2, skin.muted, self.score_o);
 
-        // Hairline 3x3 grid
-        let bx = 43;
-        let by = 86;
-        let cell = 108;
+        // Hairline 3x3 grid (100% corner-safe)
+        let bx = 46;
+        let by = 88;
+        let cell = 106;
         for i in 1..3 {
             let x = bx + i * cell;
             let y = by + i * cell;
@@ -202,12 +203,12 @@ impl TicTacToe {
                 let cy = by + (r as i32) * cell + cell / 2;
                 match self.cells[r * 3 + c] {
                     1 => {
-                        let d = 28 * 4;
+                        let d = 27 * 4;
                         surf.line_q((cx * 4 - d, cy * 4 - d), (cx * 4 + d, cy * 4 + d), 14, skin.ink);
                         surf.line_q((cx * 4 + d, cy * 4 - d), (cx * 4 - d, cy * 4 + d), 14, skin.ink);
                     }
                     2 => {
-                        surf.ring_aa((cx, cy), 30, 4, skin.muted);
+                        surf.ring_aa((cx, cy), 29, 4, skin.muted);
                     }
                     _ => {}
                 }
@@ -223,12 +224,29 @@ impl TicTacToe {
             surf.line_q((ax * 4, ay * 4), (bx2 * 4, by2 * 4), 10, skin.accent);
         }
 
-        let act_y = 446;
-        surf.card(Area::new(28, act_y, 198, act_y + 40), 20, skin.surface);
-        surf.text_centered(113, act_y + 13, 2, skin.ink, if self.vs_ai { b"VS AI" } else { b"2P" });
-        surf.card(Area::new(212, act_y, 382, act_y + 40), 20, skin.surface);
-        surf.text_centered(297, act_y + 13, 2, skin.ink, b"NEW");
+        draw_bottom_pills(
+            surf,
+            if self.vs_ai { b"VS AI" } else { b"2P" },
+            false,
+            b"NEW",
+            false,
+            skin,
+        );
 
         surf.dirty.take(self.w, self.h)
+    }
+}
+
+impl SurfaceApp for TicTacToe {
+    fn init(&mut self, w: i32, h: i32, _save: &SaveState) {
+        TicTacToe::init(self, w, h);
+    }
+
+    fn step(&mut self, input: &InputFrame, _save: &mut SaveState) -> HapticCue {
+        TicTacToe::step(self, input)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = TicTacToe::render(self, surf, &SKIN_MONOCHROME);
     }
 }

@@ -1,24 +1,33 @@
-//! 2048 (Grid-Merging Number Puzzle) — clean 4x4 rounded grid, swipe controls, 1-step undo,
-//! persistent best score, fully skinnable via `&Skin`.
+//! Authentic 2048 — incremental tile-diffing (zero full-screen clear during play),
+//! reusable low-latency `SwipeTracker`, 1-step Undo, 100% rounded-corner safe layout.
 
+use crate::input::{Dir, Gesture, SwipeTracker};
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame, SaveState};
+use crate::safe::{draw_bottom_pills, draw_overlay, draw_top_bar, hit_bottom_pills};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
+
+const BX: i32 = 35; // 340x340 board at x=35..375, y=78..418 (100% corner-safe!)
+const BY: i32 = 78;
+const BS: i32 = 340;
+const PAD: i32 = 10;
+const CELL: i32 = (BS - PAD * 5) / 4; // 72 px cells
 
 pub struct Grid2048 {
     w: i32,
     h: i32,
-    board: [u8; 16],      // 0 = empty, k = 2^k (1->2, 2->4, ..., 11->2048, 12->4096)
+    board: [u8; 16],
+    drawn: [u8; 16],
     prev_board: [u8; 16],
     score: u32,
     prev_score: u32,
     best: u32,
     can_undo: bool,
     over: bool,
-    dirty: bool,
-    down_at: (i16, i16),
-    swiped: bool,
+    full_dirty: bool,
+    step_dirty: bool,
+    swipe: SwipeTracker,
     rng: Rng,
 }
 
@@ -28,15 +37,16 @@ impl Grid2048 {
             w: 410,
             h: 502,
             board: [0; 16],
+            drawn: [255; 16],
             prev_board: [0; 16],
             score: 0,
             prev_score: 0,
             best: 0,
             can_undo: false,
             over: false,
-            dirty: true,
-            down_at: (0, 0),
-            swiped: false,
+            full_dirty: true,
+            step_dirty: false,
+            swipe: SwipeTracker::new(22, false),
             rng: Rng::new(0x2048_4096),
         }
     }
@@ -50,14 +60,17 @@ impl Grid2048 {
 
     pub fn reset(&mut self) {
         self.board = [0; 16];
+        self.drawn = [255; 16];
         self.prev_board = [0; 16];
         self.score = 0;
         self.prev_score = 0;
         self.can_undo = false;
         self.over = false;
+        self.swipe.reset();
         self.spawn();
         self.spawn();
-        self.dirty = true;
+        self.full_dirty = true;
+        self.step_dirty = false;
     }
 
     fn spawn(&mut self) {
@@ -107,8 +120,7 @@ impl Grid2048 {
         (changed, gain)
     }
 
-    /// dir: 0=left, 1=right, 2=up, 3=down
-    fn apply_move(&mut self, dir: u8, save: &mut SaveState) -> HapticCue {
+    fn apply_move(&mut self, dir: Dir, save: &mut SaveState) -> HapticCue {
         let backup = self.board;
         let backup_score = self.score;
         let mut moved = false;
@@ -118,10 +130,10 @@ impl Grid2048 {
             let mut line = [0u8; 4];
             for k in 0..4 {
                 let cell = match dir {
-                    0 => idx * 4 + k,
-                    1 => idx * 4 + (3 - k),
-                    2 => k * 4 + idx,
-                    _ => (3 - k) * 4 + idx,
+                    Dir::Left => idx * 4 + k,
+                    Dir::Right => idx * 4 + (3 - k),
+                    Dir::Up => k * 4 + idx,
+                    Dir::Down => (3 - k) * 4 + idx,
                 };
                 line[k] = self.board[cell];
             }
@@ -130,10 +142,10 @@ impl Grid2048 {
             gain += g;
             for k in 0..4 {
                 let cell = match dir {
-                    0 => idx * 4 + k,
-                    1 => idx * 4 + (3 - k),
-                    2 => k * 4 + idx,
-                    _ => (3 - k) * 4 + idx,
+                    Dir::Left => idx * 4 + k,
+                    Dir::Right => idx * 4 + (3 - k),
+                    Dir::Up => k * 4 + idx,
+                    Dir::Down => (3 - k) * 4 + idx,
                 };
                 self.board[cell] = line[k];
             }
@@ -152,13 +164,12 @@ impl Grid2048 {
         }
         self.spawn();
         self.over = !self.has_moves();
-        self.dirty = true;
         if self.over {
+            self.full_dirty = true;
             HapticCue::Fail
-        } else if gain > 0 {
-            HapticCue::Score
         } else {
-            HapticCue::Tap
+            self.step_dirty = true;
+            if gain > 0 { HapticCue::Score } else { HapticCue::Tap }
         }
     }
 
@@ -182,104 +193,103 @@ impl Grid2048 {
 
     pub fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
         if input.touch_just_pressed {
-            self.down_at = (input.touch_x, input.touch_y);
-            self.swiped = false;
-            // Bottom action bar (y >= 442): left = Undo, right = Reset
-            if input.touch_y as i32 >= 442 {
-                if (input.touch_x as i32) < self.w / 2 {
+            if let Some(btn) = hit_bottom_pills(input.touch_x as i32, input.touch_y as i32) {
+                self.swipe.reset();
+                if btn == 0 {
                     if self.can_undo {
                         self.board = self.prev_board;
                         self.score = self.prev_score;
                         self.can_undo = false;
                         self.over = false;
-                        self.dirty = true;
-                        self.swiped = true;
+                        self.full_dirty = true;
                         return HapticCue::Tap;
                     }
+                    return HapticCue::None;
                 } else {
                     self.reset();
-                    self.swiped = true;
                     return HapticCue::Tap;
                 }
             }
         }
 
-        if input.touch_down && !self.swiped && !self.over {
-            let dx = input.touch_x as i32 - self.down_at.0 as i32;
-            let dy = input.touch_y as i32 - self.down_at.1 as i32;
-            if dx.abs().max(dy.abs()) >= 34 {
-                self.swiped = true;
-                let dir = if dx.abs() > dy.abs() {
-                    if dx < 0 { 0 } else { 1 }
-                } else if dy < 0 {
-                    2
-                } else {
-                    3
-                };
-                return self.apply_move(dir, save);
+        if self.over {
+            if input.touch_just_pressed {
+                self.reset();
+                return HapticCue::Tap;
             }
+            return HapticCue::None;
+        }
+
+        if let Gesture::Swipe(dir) = self.swipe.update(input) {
+            return self.apply_move(dir, save);
         }
 
         HapticCue::None
     }
 
+    fn draw_tile(surf: &mut Surface, idx: usize, v: u8, skin: &Skin) {
+        let r = (idx / 4) as i32;
+        let c = (idx % 4) as i32;
+        let x0 = BX + PAD + c * (CELL + PAD);
+        let y0 = BY + PAD + r * (CELL + PAD);
+        let tier = (v as usize).min(11);
+        let bg = skin.ramp_bg[tier];
+        let fg = skin.ramp_fg[tier];
+        surf.card(Area::new(x0, y0, x0 + CELL, y0 + CELL), 10, bg);
+        if v > 0 {
+            let num = 1u32 << v;
+            let scale = if num >= 1000 { 2 } else { 3 };
+            let y_off = if scale == 3 { 26 } else { 29 };
+            surf.number_centered(x0 + CELL / 2, y0 + y_off, scale, fg, num);
+        }
+    }
+
+    fn draw_hud(&self, surf: &mut Surface, skin: &Skin) {
+        draw_top_bar(surf, b"BEST", self.best, Some(self.score), b"", skin);
+        draw_bottom_pills(surf, b"UNDO", self.can_undo, b"NEW", false, skin);
+    }
+
     pub fn render(&mut self, surf: &mut Surface, skin: &Skin) -> Option<Area> {
-        if !self.dirty {
+        if self.full_dirty {
+            self.full_dirty = false;
+            self.step_dirty = false;
+            surf.clear(skin.bg);
+            self.draw_hud(surf, skin);
+            surf.card(Area::new(BX, BY, BX + BS, BY + BS), 16, skin.surface);
+            for i in 0..16 {
+                Self::draw_tile(surf, i, self.board[i], skin);
+                self.drawn[i] = self.board[i];
+            }
+            if self.over {
+                draw_overlay(surf, b"OVER", b"TAP TO RETRY", skin);
+            }
             return None;
         }
-        self.dirty = false;
-        surf.clear(skin.bg);
 
-        // Minimal top score strip (y = 22..72)
-        surf.text(28, 22, 1, skin.muted, b"SCORE");
-        surf.number_centered(58, 36, 2, skin.ink, self.score);
-        surf.text(self.w - 78, 22, 1, skin.muted, b"BEST");
-        surf.number_centered(self.w - 58, 36, 2, skin.ink, self.best);
-
-        // Centered 4x4 board container (356x356 at x=27, y=74)
-        let bx = 27;
-        let by = 74;
-        let bs = 356;
-        let pad = 10;
-        let cell = (bs - pad * 5) / 4; // 76 px cells
-        surf.card(Area::new(bx, by, bx + bs, by + bs), 16, skin.surface);
-
-        for r in 0..4 {
-            for c in 0..4 {
-                let v = self.board[r * 4 + c] as usize;
-                let x0 = bx + pad + (c as i32) * (cell + pad);
-                let y0 = by + pad + (r as i32) * (cell + pad);
-                let tier = v.min(11);
-                let bg = skin.ramp_bg[tier];
-                let fg = skin.ramp_fg[tier];
-                surf.card(Area::new(x0, y0, x0 + cell, y0 + cell), 10, bg);
-                if v > 0 {
-                    let num = 1u32 << v;
-                    let scale = if num >= 1000 { 2 } else { 3 };
-                    let y_off = if scale == 3 { 28 } else { 31 };
-                    surf.number_centered(x0 + cell / 2, y0 + y_off, scale, fg, num);
+        if self.step_dirty {
+            self.step_dirty = false;
+            self.draw_hud(surf, skin);
+            for i in 0..16 {
+                if self.board[i] != self.drawn[i] {
+                    Self::draw_tile(surf, i, self.board[i], skin);
+                    self.drawn[i] = self.board[i];
                 }
             }
         }
+        None
+    }
+}
 
-        if self.over {
-            surf.card(Area::new(95, 214, 315, 286), 16, skin.bg);
-            surf.text_centered(self.w / 2, 240, 3, skin.ink, b"OVER");
-        }
+impl SurfaceApp for Grid2048 {
+    fn init(&mut self, w: i32, h: i32, save: &SaveState) {
+        Grid2048::init(self, w, h, save);
+    }
 
-        // Clean bottom bar: UNDO | NEW
-        let act_y = 446;
-        surf.card(Area::new(28, act_y, 198, act_y + 40), 20, skin.surface);
-        surf.text_centered(
-            113,
-            act_y + 13,
-            2,
-            if self.can_undo { skin.ink } else { skin.muted },
-            b"UNDO",
-        );
-        surf.card(Area::new(212, act_y, 382, act_y + 40), 20, skin.surface);
-        surf.text_centered(297, act_y + 13, 2, skin.ink, b"NEW");
+    fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        Grid2048::step(self, input, save)
+    }
 
-        surf.dirty.take(self.w, self.h)
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Grid2048::render(self, surf, &SKIN_MONOCHROME);
     }
 }

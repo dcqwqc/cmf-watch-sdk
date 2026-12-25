@@ -3,8 +3,9 @@
 //! so a phone/host bridge connects straight to Chess.com or Lichess.
 
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame};
+use crate::safe::{draw_bottom_pills, hit_bottom_pills};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 // Piece encoding: 0 = empty, >0 = White (1=P,2=N,3=B,4=R,5=Q,6=K), <0 = Black
 const EMPTY: i8 = 0;
@@ -271,9 +272,9 @@ impl Chess {
         let tx = input.touch_x as i32;
         let ty = input.touch_y as i32;
 
-        // Bottom strip: LOCAL/LIVE | NEW
-        if ty >= 442 {
-            if tx < self.w / 2 {
+        // Corner-safe bottom strip: LOCAL/LIVE | NEW
+        if let Some(btn) = hit_bottom_pills(tx, ty) {
+            if btn == 0 {
                 self.online_mode = !self.online_mode;
                 self.dirty = true;
             } else {
@@ -287,10 +288,10 @@ impl Chess {
             return HapticCue::Tap;
         }
 
-        // 8x8 board: cell = 44 px -> 352x352 at (29, 68)
-        let cell = 44;
+        // 8x8 board: cell = 42 px -> 336x336 at (37, 78) (100% corner-safe)
+        let cell = 42;
         let bx = (self.w - 8 * cell) / 2;
-        let by = 68;
+        let by = 78;
         if tx >= bx && tx < bx + 8 * cell && ty >= by && ty < by + 8 * cell {
             let c = ((tx - bx) / cell) as u8;
             let r = ((ty - by) / cell) as u8;
@@ -366,9 +367,9 @@ impl Chess {
         };
         surf.text_centered(self.w / 2, 24, 2, skin.ink, title);
 
-        let cell = 44;
+        let cell = 42;
         let bx = (self.w - 8 * cell) / 2;
-        let by = 68;
+        let by = 78;
 
         let mut legal = [false; 64];
         if let Some(from) = self.selected {
@@ -406,18 +407,29 @@ impl Chess {
             }
         }
 
-        let act_y = 446;
-        surf.card(Area::new(28, act_y, 198, act_y + 40), 20, skin.surface);
-        surf.text_centered(
-            113,
-            act_y + 13,
-            2,
-            skin.ink,
+        draw_bottom_pills(
+            surf,
             if self.online_mode { b"BRIDGE" } else { b"VS AI" },
+            self.online_mode,
+            b"NEW",
+            false,
+            skin,
         );
-        surf.card(Area::new(212, act_y, 382, act_y + 40), 20, skin.surface);
-        surf.text_centered(297, act_y + 13, 2, skin.ink, b"NEW");
 
         surf.dirty.take(self.w, self.h)
+    }
+}
+
+impl SurfaceApp for Chess {
+    fn init(&mut self, w: i32, h: i32, _save: &SaveState) {
+        Chess::init(self, w, h);
+    }
+
+    fn step(&mut self, input: &InputFrame, _save: &mut SaveState) -> HapticCue {
+        Chess::step(self, input)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Chess::render(self, surf, &SKIN_MONOCHROME);
     }
 }

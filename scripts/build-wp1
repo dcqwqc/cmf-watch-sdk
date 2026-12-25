@@ -12,25 +12,16 @@ if [ -z "$OBJCOPY" ]; then
   exit 1
 fi
 
-STUB_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-stub"
-LOADER_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-loader"
-APP_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-sample-app"
-CANVAS_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/openform-canvas"
-ARCADE_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/openform-arcade"
-HEX_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/hex-pulse"
-BASH_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/watch-bash"
-GAMES_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/openform-games"
-BLANK_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-blank-os"
+REL="$ROOT/fw/target/thumbv7em-none-eabi/release"
+"$OBJCOPY" -O binary "$REL/wp1-stub" "$ROOT/target/wp1/wp1-stub.bin"
+"$OBJCOPY" -O binary "$REL/wp1-blank-os" "$ROOT/target/wp1/app-wp1-blank-os.bin"
 
-"$OBJCOPY" -O binary "$STUB_ELF" "$ROOT/target/wp1/wp1-stub.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$LOADER_ELF" "$ROOT/target/wp1/wp1-loader.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$APP_ELF" "$ROOT/target/wp1/wp1-sample-app.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$CANVAS_ELF" "$ROOT/target/wp1/openform-canvas.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$ARCADE_ELF" "$ROOT/target/wp1/openform-arcade.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$HEX_ELF" "$ROOT/target/wp1/hex-pulse.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$BASH_ELF" "$ROOT/target/wp1/watch-bash.bin"
-"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$GAMES_ELF" "$ROOT/target/wp1/openform-games.bin"
-"$OBJCOPY" -O binary "$BLANK_ELF" "$ROOT/target/wp1/app-wp1-blank-os.bin"
+for name in wp1-loader wp1-sample-app openform-canvas openform-games \
+            openform-arcade tetris snake game-2048 slither chess \
+            minesweeper sudoku tic-tac-toe hex-pulse watch-bash maze pet; do
+  "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents \
+    "$REL/$name" "$ROOT/target/wp1/$name.bin"
+done
 
 (cd "$ROOT" && uv run --locked python - <<'PY'
 import os
@@ -58,76 +49,39 @@ def pack_one(elf_rel: str, bin_rel: str, out_rel: str, *, name: str, kind: int, 
     assert parsed.kind == kind and parsed.model == model
     out = root / out_rel
     out.write_bytes(pkg)
-    print(f"Packed {out} ({len(pkg)}B, image={len(image)}B, relocs={len(relocs)}, entry={entry:#x}, model={parsed.model})")
+    print(f"Packed {out.name:<26} ({len(pkg):>6}B, image={len(image):>6}B, relocs={len(relocs):>3}, name={name!r})")
 
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/wp1-loader",
-    "target/wp1/wp1-loader.bin",
-    "target/wp1/wp1-loader.wp2app",
-    name="wp1-loader",
-    kind=package.KIND_LOADER,
-    model="wp1",
-    abi_minor=5,
-)
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/wp1-sample-app",
-    "target/wp1/wp1-sample-app.bin",
-    "target/wp1/wp1-sample-app.wp2app",
-    name="Hardware Lab",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=2,
-)
+pack_one("fw/target/thumbv7em-none-eabi/release/wp1-loader", "target/wp1/wp1-loader.bin", "target/wp1/wp1-loader.wp2app", name="wp1-loader", kind=package.KIND_LOADER, model="wp1", abi_minor=5)
+pack_one("fw/target/thumbv7em-none-eabi/release/wp1-sample-app", "target/wp1/wp1-sample-app.bin", "target/wp1/wp1-sample-app.wp2app", name="Hardware Lab", kind=package.KIND_APP, model="wp2", abi_minor=2)
+pack_one("fw/target/thumbv7em-none-eabi/release/openform-canvas", "target/wp1/openform-canvas.bin", "target/wp1/openform-canvas.wp2app", name="OpenForm Canvas", kind=package.KIND_APP, model="wp2", abi_minor=4)
+pack_one("fw/target/thumbv7em-none-eabi/release/openform-games", "target/wp1/openform-games.bin", "target/wp1/openform-games.wp2app", name="Docklys Games", kind=package.KIND_APP, model="wp2", abi_minor=4)
 
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/openform-canvas",
-    "target/wp1/openform-canvas.bin",
-    "target/wp1/openform-canvas.wp2app",
-    name="OpenForm Canvas",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=4,
-)
+STANDALONE_GAMES = [
+    ("openform-arcade", "Circle Pong"),
+    ("tetris", "Tetris"),
+    ("snake", "Snake"),
+    ("game-2048", "2048"),
+    ("slither", "Slither"),
+    ("chess", "Chess"),
+    ("minesweeper", "Minesweeper"),
+    ("sudoku", "Sudoku"),
+    ("tic-tac-toe", "Tic Tac Toe"),
+    ("hex-pulse", "Hex Pulse"),
+    ("watch-bash", "Watch Bash"),
+    ("maze", "Maze"),
+    ("pet", "Pet"),
+]
 
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/openform-arcade",
-    "target/wp1/openform-arcade.bin",
-    "target/wp1/openform-arcade.wp2app",
-    name="Circle Pong",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=4,
-)
-
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/hex-pulse",
-    "target/wp1/hex-pulse.bin",
-    "target/wp1/hex-pulse.wp2app",
-    name="Hex Pulse",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=4,
-)
-
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/watch-bash",
-    "target/wp1/watch-bash.bin",
-    "target/wp1/watch-bash.wp2app",
-    name="Watch Bash",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=4,
-)
-
-pack_one(
-    "fw/target/thumbv7em-none-eabi/release/openform-games",
-    "target/wp1/openform-games.bin",
-    "target/wp1/openform-games.wp2app",
-    name="Docklys Games",
-    kind=package.KIND_APP,
-    model="wp2",
-    abi_minor=4,
-)
+for bin_name, display_name in STANDALONE_GAMES:
+    pack_one(
+        f"fw/target/thumbv7em-none-eabi/release/{bin_name}",
+        f"target/wp1/{bin_name}.bin",
+        f"target/wp1/{bin_name}.wp2app",
+        name=display_name,
+        kind=package.KIND_APP,
+        model="wp2",
+        abi_minor=4,
+    )
 
 # Finalize Stage 6 standalone blank-canvas ACTH checksums.
 blank_path = root / "target/wp1/app-wp1-blank-os.bin"
@@ -139,7 +93,7 @@ firmware.check_acth(blank, max_len=firmware.WP1_NOR_APP_SIZE)
 blank_path.write_bytes(blank)
 print(f"Finalized {blank_path.name} ({len(blank)}B, zero-OEM ACTH)")
 
-# If local verified stock 11.0.0.57 OTA is present, build & anti-brick audit fw-wp1.bin + revert AOTA.
+# If local verified stock 11.0.0.57 OTA is present, build & anti-brick audit fw-wp1.bin + revert AOTA (offline only).
 stock_ota_path = Path(os.environ.get("CMF_WP1_STOCK_OTA", root.parent / "firmware/D395-11.0.0.57-stock-OTA.bin"))
 if stock_ota_path.is_file():
     stock_ota = stock_ota_path.read_bytes()
@@ -168,6 +122,3 @@ if stock_ota_path.is_file():
     )
 PY
 )
-
-echo "Built WP1 binaries:"
-ls -lh "$ROOT/target/wp1/"

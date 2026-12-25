@@ -2,8 +2,9 @@
 //! blinking, hopping, Hunger/Mood/Energy bars, Feed/Play/Sleep actions, and persistent `SaveState`.
 
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame, SaveState};
+use crate::safe::EDGE_LEFT;
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 pub struct Tamagotchi {
     w: i32,
@@ -138,10 +139,10 @@ impl Tamagotchi {
         self.dirty = false;
         surf.clear(skin.bg);
 
-        // Minimal 3-stat strip at top
-        Self::draw_bar(surf, 28, 22, 108, b"FOOD", self.hunger, skin);
-        Self::draw_bar(surf, 151, 22, 108, b"MOOD", self.mood, skin);
-        Self::draw_bar(surf, 274, 22, 108, b"NRG", self.energy, skin);
+        // Minimal 3-stat strip inside rounded top safe bounds (x=76..334, y=24)
+        Self::draw_bar(surf, EDGE_LEFT, 24, 78, b"FOOD", self.hunger, skin);
+        Self::draw_bar(surf, EDGE_LEFT + 88, 24, 78, b"MOOD", self.mood, skin);
+        Self::draw_bar(surf, EDGE_LEFT + 176, 24, 78, b"NRG", self.energy, skin);
 
         // Clean breathing/hopping geometric companion in center
         let cx = self.w / 2;
@@ -152,10 +153,10 @@ impl Tamagotchi {
         } else {
             0
         };
-        let cy = 248 + breath + hop;
+        let cy = 244 + breath + hop;
 
         // Ground shadow hairline
-        surf.card(Area::new(cx - 54, 344, cx + 54, 350), 3, skin.surface);
+        surf.card(Area::new(cx - 54, 338, cx + 54, 344), 3, skin.surface);
 
         // Cute minimalist capsule body + ears
         surf.disc_aa((cx - 42, cy - 68), 18, skin.ink);
@@ -176,7 +177,6 @@ impl Tamagotchi {
         } else {
             surf.disc_aa((cx - 24, cy - 10), 8, skin.bg);
             surf.disc_aa((cx + 24, cy - 10), 8, skin.bg);
-            // Tiny catchlights
             surf.disc_aa((cx - 21, cy - 13), 2, skin.ink);
             surf.disc_aa((cx + 27, cy - 13), 2, skin.ink);
         }
@@ -194,9 +194,9 @@ impl Tamagotchi {
             surf.fill(Area::new(cx - 10, cy + 18, cx + 10, cy + 22), skin.bg);
         }
 
-        // Bottom 3 clean pills: FEED | PLAY | SLEEP
-        let by = 434;
-        let pw = 114;
+        // Corner-safe bottom 3 pills inside x=66..344, y=422..462
+        let by = 422;
+        let pw = 86;
         let gap = 10;
         let sx = (self.w - (3 * pw + 2 * gap)) / 2;
         let labels: [&[u8]; 3] = [b"FEED", b"PLAY", if self.sleeping { b"WAKE" } else { b"NAP" }];
@@ -204,13 +204,13 @@ impl Tamagotchi {
             let x0 = sx + i * (pw + gap);
             let active = i == 2 && self.sleeping;
             surf.card(
-                Area::new(x0, by, x0 + pw, by + 44),
-                22,
+                Area::new(x0, by, x0 + pw, by + 40),
+                20,
                 if active { skin.accent } else { skin.surface },
             );
             surf.text_centered(
                 x0 + pw / 2,
-                by + 15,
+                by + 13,
                 2,
                 if active { skin.accent_ink } else { skin.ink },
                 labels[i as usize],
@@ -218,5 +218,19 @@ impl Tamagotchi {
         }
 
         surf.dirty.take(self.w, self.h)
+    }
+}
+
+impl SurfaceApp for Tamagotchi {
+    fn init(&mut self, w: i32, h: i32, save: &SaveState) {
+        Tamagotchi::init(self, w, h, save);
+    }
+
+    fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        Tamagotchi::step(self, input, save)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Tamagotchi::render(self, surf, &SKIN_MONOCHROME);
     }
 }

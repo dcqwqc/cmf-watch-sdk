@@ -1,14 +1,16 @@
-//! Minesweeper — clean 8x8 watch grid (44 px touch targets), guaranteed safe first tap,
-//! flood-fill zero reveal, DIG/FLAG mode toggle, geometric flags & mines.
+//! Minesweeper — 8x8 corner-safe monochrome grid, guaranteed safe first tap, flood-fill reveal,
+//! difficulty skip (EZ 8 / MD 12 / HD 16 mines), DIG/FLAG toggle, zero corner clipping.
 
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame};
+use crate::safe::{draw_bottom_pills, draw_top_bar, hit_bottom_pills, hit_top_right_pill};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const N: usize = 8;
 const CELLS: usize = N * N;
-const MINES: usize = 10;
+const CELL: i32 = 42; // 336x336 centered at x=37..373, y=78..414 (100% corner-safe)
+const MINE_COUNTS: [usize; 3] = [8, 12, 16];
 
 pub struct Minesweeper {
     w: i32,
@@ -17,6 +19,7 @@ pub struct Minesweeper {
     rev: [bool; CELLS],
     flag: [bool; CELLS],
     adj: [u8; CELLS],
+    diff: u8, // 0=EZ(8), 1=MD(12), 2=HD(16)
     seeded: bool,
     flag_mode: bool,
     state: u8, // 0=playing, 1=won, 2=lost
@@ -33,6 +36,7 @@ impl Minesweeper {
             rev: [false; CELLS],
             flag: [false; CELLS],
             adj: [0; CELLS],
+            diff: 0,
             seeded: false,
             flag_mode: false,
             state: 0,
@@ -45,6 +49,10 @@ impl Minesweeper {
         self.w = w;
         self.h = h;
         self.reset();
+    }
+
+    fn mine_count(&self) -> usize {
+        MINE_COUNTS[(self.diff as usize).min(2)]
     }
 
     pub fn reset(&mut self) {
@@ -61,8 +69,9 @@ impl Minesweeper {
     fn seed_board(&mut self, safe_idx: usize) {
         let sr = (safe_idx / N) as i32;
         let sc = (safe_idx % N) as i32;
+        let target = self.mine_count();
         let mut placed = 0;
-        while placed < MINES {
+        while placed < target {
             let idx = (self.rng.next_u32() as usize) % CELLS;
             let r = (idx / N) as i32;
             let c = (idx % N) as i32;
@@ -132,9 +141,16 @@ impl Minesweeper {
         let tx = input.touch_x as i32;
         let ty = input.touch_y as i32;
 
-        // Bottom controls: DIG/FLAG | NEW
-        if ty >= 442 {
-            if tx < self.w / 2 {
+        // Top-right corner-safe difficulty skip (EZ / MD / HD)
+        if hit_top_right_pill(tx, ty) {
+            self.diff = (self.diff + 1) % 3;
+            self.reset();
+            return HapticCue::Tap;
+        }
+
+        // Corner-safe bottom controls: DIG/FLAG | NEW
+        if let Some(btn) = hit_bottom_pills(tx, ty) {
+            if btn == 0 {
                 self.flag_mode = !self.flag_mode;
                 self.dirty = true;
             } else {
@@ -148,12 +164,11 @@ impl Minesweeper {
             return HapticCue::Tap;
         }
 
-        let cell = 44;
-        let bx = (self.w - (N as i32) * cell) / 2; // 29
-        let by = 74;
-        if tx >= bx && tx < bx + (N as i32) * cell && ty >= by && ty < by + (N as i32) * cell {
-            let c = ((tx - bx) / cell) as usize;
-            let r = ((ty - by) / cell) as usize;
+        let bx = (self.w - (N as i32) * CELL) / 2;
+        let by = 78;
+        if tx >= bx && tx < bx + (N as i32) * CELL && ty >= by && ty < by + (N as i32) * CELL {
+            let c = ((tx - bx) / CELL) as usize;
+            let r = ((ty - by) / CELL) as usize;
             let idx = r * N + c;
             self.dirty = true;
             if self.flag_mode {
@@ -178,7 +193,7 @@ impl Minesweeper {
             }
             self.flood_reveal(idx);
             let revealed = self.rev.iter().filter(|&&b| b).count();
-            if revealed == CELLS - MINES {
+            if revealed == CELLS - self.mine_count() {
                 self.state = 1;
                 return HapticCue::Score;
             }
@@ -196,25 +211,28 @@ impl Minesweeper {
         surf.clear(skin.bg);
 
         let flags_used = self.flag.iter().filter(|&&b| b).count();
-        let rem = (MINES as i32 - flags_used as i32).max(0) as u32;
-        surf.text(29, 28, 2, skin.muted, b"MINES");
-        surf.number_centered(116, 28, 2, skin.ink, rem);
+        let rem = (self.mine_count() as i32 - flags_used as i32).max(0) as u32;
+        let diff_lbl: &[u8] = match self.diff {
+            0 => b"EZ",
+            1 => b"MD",
+            _ => b"HD",
+        };
+        draw_top_bar(surf, b"MINES", rem, None, diff_lbl, skin);
         if self.state == 1 {
-            surf.text(self.w - 110, 28, 2, skin.accent, b"CLEAR");
+            surf.text_centered(self.w / 2, 28, 2, skin.ink, b"CLEAR");
         } else if self.state == 2 {
-            surf.text(self.w - 94, 28, 2, skin.ink, b"BOOM");
+            surf.text_centered(self.w / 2, 28, 2, skin.ink, b"BOOM");
         }
 
-        let cell = 44;
-        let bx = (self.w - (N as i32) * cell) / 2;
-        let by = 74;
+        let bx = (self.w - (N as i32) * CELL) / 2;
+        let by = 78;
 
         for r in 0..N {
             for c in 0..N {
                 let idx = r * N + c;
-                let x0 = bx + (c as i32) * cell + 2;
-                let y0 = by + (r as i32) * cell + 2;
-                let s = cell - 4;
+                let x0 = bx + (c as i32) * CELL + 2;
+                let y0 = by + (r as i32) * CELL + 2;
+                let s = CELL - 4;
                 if self.rev[idx] {
                     surf.card(Area::new(x0, y0, x0 + s, y0 + s), 6, skin.bg);
                     surf.fill(Area::new(x0 + 1, y0 + s - 1, x0 + s - 1, y0 + s), skin.surface);
@@ -222,12 +240,11 @@ impl Minesweeper {
                         surf.disc_aa((x0 + s / 2, y0 + s / 2), 9, skin.accent);
                     } else if self.adj[idx] > 0 {
                         let col = if self.adj[idx] >= 3 { skin.ink } else { skin.muted };
-                        surf.number_centered(x0 + s / 2, y0 + 13, 2, col, self.adj[idx] as u32);
+                        surf.number_centered(x0 + s / 2, y0 + 12, 2, col, self.adj[idx] as u32);
                     }
                 } else {
                     surf.card(Area::new(x0, y0, x0 + s, y0 + s), 8, skin.surface);
                     if self.flag[idx] {
-                        // Minimal geometric flag glyph
                         let fx = x0 + s / 2;
                         let fy = y0 + s / 2;
                         surf.fill(Area::new(fx - 1, fy - 9, fx + 1, fy + 9), skin.ink);
@@ -237,22 +254,29 @@ impl Minesweeper {
             }
         }
 
-        let act_y = 446;
-        surf.card(
-            Area::new(28, act_y, 198, act_y + 40),
-            20,
-            if self.flag_mode { skin.accent } else { skin.surface },
-        );
-        surf.text_centered(
-            113,
-            act_y + 13,
-            2,
-            if self.flag_mode { skin.accent_ink } else { skin.ink },
+        draw_bottom_pills(
+            surf,
             if self.flag_mode { b"FLAG" } else { b"DIG" },
+            self.flag_mode,
+            b"NEW",
+            false,
+            skin,
         );
-        surf.card(Area::new(212, act_y, 382, act_y + 40), 20, skin.surface);
-        surf.text_centered(297, act_y + 13, 2, skin.ink, b"NEW");
 
         surf.dirty.take(self.w, self.h)
+    }
+}
+
+impl SurfaceApp for Minesweeper {
+    fn init(&mut self, w: i32, h: i32, _save: &SaveState) {
+        Minesweeper::init(self, w, h);
+    }
+
+    fn step(&mut self, input: &InputFrame, _save: &mut SaveState) -> HapticCue {
+        Minesweeper::step(self, input)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Minesweeper::render(self, surf, &SKIN_MONOCHROME);
     }
 }

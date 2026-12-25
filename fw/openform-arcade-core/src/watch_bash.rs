@@ -6,6 +6,8 @@
 
 use crate::math::Rng;
 use crate::raster::{Area, Surface, BLACK, DIM_LINE, GREY, SILVER, SLATE_MID, WHITE};
+use crate::safe::{draw_top_bar, hit_top_right_pill};
+use crate::skin::SKIN_MONOCHROME;
 use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const PAD_HALF: i32 = 38;
@@ -26,6 +28,7 @@ pub struct WatchBash {
     vx: i32,
     vy: i32,
     wins: u32,
+    level: u8,
     over: bool,
     won: bool,
     cooldown: u8,
@@ -39,18 +42,19 @@ impl WatchBash {
         Self {
             w: 410,
             h: 502,
-            box_x: 35,
-            box_y: 86,
-            box_s: 340,
-            pos: [170; 4],
-            prev_pos: [170; 4],
+            box_x: 43,
+            box_y: 88,
+            box_s: 324,
+            pos: [162; 4],
+            prev_pos: [162; 4],
             lives: [3; 4],
-            bx: 170 << 8,
-            by: 170 << 8,
-            prev_ball: (205, 256),
+            bx: 162 << 8,
+            by: 162 << 8,
+            prev_ball: (205, 250),
             vx: 760,
             vy: 640,
             wins: 0,
+            level: 1,
             over: false,
             won: false,
             cooldown: 0,
@@ -94,11 +98,8 @@ impl WatchBash {
     }
 
     fn draw_hud(&self, surf: &mut Surface) {
-        surf.fill(Area::new(20, 24, self.w - 20, 64), BLACK);
-        surf.text(35, 36, 2, GREY, b"HP");
-        surf.number_centered(76, 36, 2, WHITE, self.lives[0] as u32);
-        surf.text(self.w - 110, 36, 2, GREY, b"WIN");
-        surf.number_centered(self.w - 45, 36, 2, WHITE, self.wins);
+        let pill = [b'L', b'0' + self.level.min(9), b'+'];
+        draw_top_bar(surf, b"HP", self.lives[0] as u32, Some(self.wins), &pill, &SKIN_MONOCHROME);
     }
 
     fn paddle_rect(&self, idx: usize, p: i32) -> Area {
@@ -116,14 +117,20 @@ impl SurfaceApp for WatchBash {
     fn init(&mut self, w: i32, h: i32, save: &SaveState) {
         self.w = w;
         self.h = h;
-        self.box_s = (w - 64).min(h - 150).max(200);
+        self.box_s = (w - 86).min(h - 178).max(200);
         self.box_x = (w - self.box_s) / 2;
-        self.box_y = (h - self.box_s) / 2 + 16;
+        self.box_y = 88;
         self.wins = save.wins_watch_bash;
         self.reset_match();
     }
 
     fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        if input.touch_just_pressed && hit_top_right_pill(input.touch_x as i32, input.touch_y as i32) {
+            self.level = if self.level >= 9 { 1 } else { self.level + 1 };
+            self.hud_dirty = true;
+            return HapticCue::Tap;
+        }
+
         if self.over {
             if self.cooldown > 0 {
                 self.cooldown -= 1;
@@ -142,7 +149,7 @@ impl SurfaceApp for WatchBash {
         let max_p = self.box_s - PAD_HALF - 8;
 
         // Smooth left/right slide or direct touch drag on bottom half
-        if input.touch_down {
+        if input.touch_down && (input.touch_y as i32) > 64 {
             let tx = (input.touch_x as i32 - self.box_x).clamp(min_p, max_p);
             let step = (10 * dt) / 16;
             let diff = (tx - self.pos[0]).clamp(-step, step);
@@ -151,7 +158,7 @@ impl SurfaceApp for WatchBash {
 
         let bpx = self.bx >> 8;
         let bpy = self.by >> 8;
-        let ai_step = (4 * dt) / 16;
+        let ai_step = ((4 + (self.level as i32 / 2)) * dt) / 16;
         if self.lives[1] > 0 {
             self.pos[1] = (self.pos[1] + (bpx - self.pos[1]).clamp(-ai_step, ai_step)).clamp(min_p, max_p);
         }
@@ -162,8 +169,9 @@ impl SurfaceApp for WatchBash {
             self.pos[3] = (self.pos[3] + (bpy - self.pos[3]).clamp(-ai_step, ai_step)).clamp(min_p, max_p);
         }
 
-        self.bx += (self.vx * dt) / 25;
-        self.by += (self.vy * dt) / 25;
+        let spd_mul = 100 + (self.level.saturating_sub(1) as i32) * 14;
+        self.bx += ((self.vx * spd_mul) / 100 * dt) / 25;
+        self.by += ((self.vy * spd_mul) / 100 * dt) / 25;
         let x = self.bx >> 8;
         let y = self.by >> 8;
         let margin = 14 + BALL_R;

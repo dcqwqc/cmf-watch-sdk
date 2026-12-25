@@ -12,9 +12,11 @@ pub mod chess;
 pub mod circle_pong;
 pub mod grid_2048;
 pub mod hex_pulse;
+pub mod input;
 pub mod math;
 pub mod minesweeper;
 pub mod raster;
+pub mod safe;
 pub mod skin;
 pub mod slither;
 pub mod snake;
@@ -176,7 +178,7 @@ const GAME_NAMES: [&[u8]; 10] = [
     b"SNAKE",
     b"SLITHER",
     b"CHESS",
-    b"BLOCKS",
+    b"TETRIS",
     b"MINES",
     b"SUDOKU",
     b"TIC TAC",

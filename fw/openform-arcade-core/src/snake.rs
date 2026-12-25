@@ -1,29 +1,43 @@
-//! Snake — clean rounded grid, swipe or tap-quadrant steering, persistent best score.
+//! Hyper-fast Incremental Monochrome Snake — zero full-screen clears, 2-deep turn queue,
+//! chained low-latency swiping (no finger lift needed), corner-safe layout, and Level Skip (L1..L9).
 
+use crate::input::{Dir, Gesture, SwipeTracker};
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame, SaveState};
+use crate::safe::{draw_overlay, draw_top_bar, hit_top_right_pill};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const COLS: i32 = 16;
-const ROWS: i32 = 18;
+const ROWS: i32 = 16;
+const CELL: i32 = 21; // 336x336 board centered at x=37..373, y=82..418 (100% corner-safe!)
 const MAX_LEN: usize = (COLS * ROWS) as usize;
+
+// Step interval (ms) per speed level 1..=9
+const SPEED_MS: [u16; 9] = [175, 152, 132, 114, 98, 86, 76, 68, 60];
 
 pub struct Snake {
     w: i32,
     h: i32,
+    bx: i32,
+    by: i32,
     body: [(i8, i8); MAX_LEN],
     len: usize,
     dir: (i8, i8),
-    next_dir: (i8, i8),
+    queue: [(i8, i8); 2],
+    qlen: usize,
     food: (i8, i8),
+    old_tail: Option<(i8, i8)>,
+    old_head: (i8, i8),
     accum_ms: u16,
+    level: u8,
     score: u32,
     best: u32,
     alive: bool,
-    dirty: bool,
-    down_at: (i16, i16),
-    swiped: bool,
+    full_dirty: bool,
+    step_dirty: bool,
+    hud_dirty: bool,
+    swipe: SwipeTracker,
     rng: Rng,
 }
 
@@ -32,18 +46,25 @@ impl Snake {
         Self {
             w: 410,
             h: 502,
+            bx: 37,
+            by: 82,
             body: [(0, 0); MAX_LEN],
             len: 4,
             dir: (1, 0),
-            next_dir: (1, 0),
-            food: (10, 9),
+            queue: [(0, 0); 2],
+            qlen: 0,
+            food: (11, 8),
+            old_tail: None,
+            old_head: (8, 8),
             accum_ms: 0,
+            level: 1,
             score: 0,
             best: 0,
             alive: true,
-            dirty: true,
-            down_at: (0, 0),
-            swiped: false,
+            full_dirty: true,
+            step_dirty: false,
+            hud_dirty: false,
+            swipe: SwipeTracker::new(18, true),
             rng: Rng::new(0x5A4E_1234),
         }
     }
@@ -51,6 +72,8 @@ impl Snake {
     pub fn init(&mut self, w: i32, h: i32, save: &SaveState) {
         self.w = w;
         self.h = h;
+        self.bx = (w - COLS * CELL) / 2;
+        self.by = 82;
         self.best = save.best_snake;
         self.reset();
     }
@@ -58,19 +81,24 @@ impl Snake {
     pub fn reset(&mut self) {
         self.len = 4;
         for i in 0..4 {
-            self.body[i] = (8 - i as i8, 9);
+            self.body[i] = (8 - i as i8, 8);
         }
         self.dir = (1, 0);
-        self.next_dir = (1, 0);
+        self.qlen = 0;
+        self.old_tail = None;
+        self.old_head = self.body[0];
         self.score = 0;
         self.accum_ms = 0;
         self.alive = true;
+        self.swipe.reset();
         self.spawn_food();
-        self.dirty = true;
+        self.full_dirty = true;
+        self.step_dirty = false;
+        self.hud_dirty = false;
     }
 
     fn spawn_food(&mut self) {
-        for _ in 0..64 {
+        for _ in 0..96 {
             let fx = self.rng.range(0, COLS) as i8;
             let fy = self.rng.range(0, ROWS) as i8;
             if !self.body[..self.len].contains(&(fx, fy)) {
@@ -78,9 +106,38 @@ impl Snake {
                 return;
             }
         }
+        for r in 0..ROWS as i8 {
+            for c in 0..COLS as i8 {
+                if !self.body[..self.len].contains(&(c, r)) {
+                    self.food = (c, r);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn push_dir(&mut self, cand: (i8, i8)) {
+        let last = if self.qlen > 0 { self.queue[self.qlen - 1] } else { self.dir };
+        if cand == last || (cand.0 == -last.0 && cand.1 == -last.1) {
+            return;
+        }
+        if self.qlen < 2 {
+            self.queue[self.qlen] = cand;
+            self.qlen += 1;
+        } else {
+            self.queue[1] = cand;
+        }
     }
 
     pub fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        // Corner-safe top-right LVL+ pill works anytime (even while playing!)
+        if input.touch_just_pressed && hit_top_right_pill(input.touch_x as i32, input.touch_y as i32) {
+            self.level = if self.level >= 9 { 1 } else { self.level + 1 };
+            self.hud_dirty = true;
+            self.swipe.reset();
+            return HapticCue::Tap;
+        }
+
         if !self.alive {
             if input.touch_just_pressed {
                 self.reset();
@@ -89,51 +146,53 @@ impl Snake {
             return HapticCue::None;
         }
 
-        if input.touch_just_pressed {
-            self.down_at = (input.touch_x, input.touch_y);
-            self.swiped = false;
-        }
-        if input.touch_down && !self.swiped {
-            let dx = input.touch_x as i32 - self.down_at.0 as i32;
-            let dy = input.touch_y as i32 - self.down_at.1 as i32;
-            if dx.abs().max(dy.abs()) >= 26 {
-                self.swiped = true;
-                let cand = if dx.abs() > dy.abs() {
-                    if dx < 0 { (-1, 0) } else { (1, 0) }
-                } else if dy < 0 {
-                    (0, -1)
-                } else {
-                    (0, 1)
-                };
-                if cand.0 != -self.dir.0 || cand.1 != -self.dir.1 {
-                    self.next_dir = cand;
-                }
-            }
+        if let Gesture::Swipe(d) = self.swipe.update(input) {
+            let cand = match d {
+                Dir::Left => (-1, 0),
+                Dir::Right => (1, 0),
+                Dir::Up => (0, -1),
+                Dir::Down => (0, 1),
+            };
+            self.push_dir(cand);
         }
 
         self.accum_ms = self.accum_ms.saturating_add(input.dt_ms);
-        let interval = (155u16).saturating_sub((self.score.min(25) * 3) as u16).max(80);
+        let lvl_idx = (self.level.saturating_sub(1) as usize).min(8);
+        let auto_boost = (self.score.min(18) * 2) as u16;
+        let interval = SPEED_MS[lvl_idx].saturating_sub(auto_boost).max(52);
         if self.accum_ms < interval {
             return HapticCue::None;
         }
-        self.accum_ms = 0;
-        self.dir = self.next_dir;
+        self.accum_ms -= interval;
+
+        if self.qlen > 0 {
+            self.dir = self.queue[0];
+            self.queue[0] = self.queue[1];
+            self.qlen -= 1;
+        }
 
         let head = self.body[0];
+        self.old_head = head;
         let nx = head.0 + self.dir.0;
         let ny = head.1 + self.dir.1;
         if nx < 0 || ny < 0 || nx >= COLS as i8 || ny >= ROWS as i8 {
             self.alive = false;
-            self.dirty = true;
+            self.full_dirty = true;
             return HapticCue::Fail;
         }
         let ate = (nx, ny) == self.food;
         let check_len = if ate { self.len } else { self.len.saturating_sub(1) };
         if self.body[..check_len].contains(&(nx, ny)) {
             self.alive = false;
-            self.dirty = true;
+            self.full_dirty = true;
             return HapticCue::Fail;
         }
+
+        self.old_tail = if ate {
+            None
+        } else {
+            Some(self.body[self.len - 1])
+        };
 
         if ate && self.len < MAX_LEN {
             self.len += 1;
@@ -142,10 +201,11 @@ impl Snake {
             self.body[i] = self.body[i - 1];
         }
         self.body[0] = (nx, ny);
-        self.dirty = true;
+        self.step_dirty = true;
 
         if ate {
             self.score += 1;
+            self.hud_dirty = true;
             if self.score > self.best {
                 self.best = self.score;
                 save.best_snake = self.best;
@@ -156,47 +216,85 @@ impl Snake {
         HapticCue::None
     }
 
+    #[inline]
+    fn cell_rect(&self, g: (i8, i8)) -> Area {
+        let x0 = self.bx + g.0 as i32 * CELL;
+        let y0 = self.by + g.1 as i32 * CELL;
+        Area::new(x0, y0, x0 + CELL, y0 + CELL)
+    }
+
+    fn draw_segment(&self, surf: &mut Surface, g: (i8, i8), col: u16) {
+        let x0 = self.bx + g.0 as i32 * CELL + 2;
+        let y0 = self.by + g.1 as i32 * CELL + 2;
+        surf.card(Area::new(x0, y0, x0 + CELL - 4, y0 + CELL - 4), 4, col);
+    }
+
+    fn draw_food(&self, surf: &mut Surface, skin: &Skin) {
+        let fx = self.bx + self.food.0 as i32 * CELL + CELL / 2;
+        let fy = self.by + self.food.1 as i32 * CELL + CELL / 2;
+        surf.disc_aa((fx, fy), 6, skin.accent);
+    }
+
+    fn draw_hud(&self, surf: &mut Surface, skin: &Skin) {
+        let pill = [b'L', b'0' + self.level.min(9), b'+'];
+        draw_top_bar(surf, b"BEST", self.best, Some(self.score), &pill, skin);
+    }
+
     pub fn render(&mut self, surf: &mut Surface, skin: &Skin) -> Option<Area> {
-        if !self.dirty {
+        if self.full_dirty {
+            self.full_dirty = false;
+            self.step_dirty = false;
+            self.hud_dirty = false;
+            surf.clear(skin.bg);
+            self.draw_hud(surf, skin);
+
+            let bw = COLS * CELL;
+            let bh = ROWS * CELL;
+            surf.card(Area::new(self.bx - 3, self.by - 3, self.bx + bw + 3, self.by + bh + 3), 10, skin.line);
+            surf.fill(Area::new(self.bx, self.by, self.bx + bw, self.by + bh), skin.bg);
+
+            self.draw_food(surf, skin);
+            for i in 0..self.len {
+                let col = if i == 0 { skin.ink } else { skin.muted };
+                self.draw_segment(surf, self.body[i], col);
+            }
+            if !self.alive {
+                draw_overlay(surf, b"OVER", b"TAP TO RETRY", skin);
+            }
             return None;
         }
-        self.dirty = false;
-        surf.clear(skin.bg);
 
-        // Clean top score
-        surf.number_centered(self.w / 2, 22, 3, skin.ink, self.score);
-        surf.text(28, 22, 1, skin.muted, b"BEST");
-        surf.number_centered(46, 36, 2, skin.muted, self.best);
-
-        // 16x18 board: cell = 22 px -> 352x396 centered at (29, 72)
-        let cell = 22;
-        let bx = (self.w - COLS * cell) / 2;
-        let by = 72;
-        let bw = COLS * cell;
-        let bh = ROWS * cell;
-        surf.card(Area::new(bx - 4, by - 4, bx + bw + 4, by + bh + 4), 12, skin.surface);
-        surf.fill(Area::new(bx, by, bx + bw, by + bh), skin.bg);
-
-        // Food dot (anti-aliased disc)
-        let fx = bx + self.food.0 as i32 * cell + cell / 2;
-        let fy = by + self.food.1 as i32 * cell + cell / 2;
-        surf.disc_aa((fx, fy), 7, skin.accent);
-
-        // Snake body
-        for i in 0..self.len {
-            let (gx, gy) = self.body[i];
-            let x0 = bx + gx as i32 * cell + 2;
-            let y0 = by + gy as i32 * cell + 2;
-            let col = if i == 0 { skin.ink } else { skin.muted };
-            surf.card(Area::new(x0, y0, x0 + cell - 4, y0 + cell - 4), 5, col);
+        if self.hud_dirty {
+            self.hud_dirty = false;
+            self.draw_hud(surf, skin);
         }
 
-        if !self.alive {
-            surf.card(Area::new(105, 220, 305, 300), 16, skin.surface);
-            surf.text_centered(self.w / 2, 240, 3, skin.ink, b"OVER");
-            surf.text_centered(self.w / 2, 274, 1, skin.muted, b"TAP TO RETRY");
+        if self.step_dirty {
+            self.step_dirty = false;
+            // Erase ONLY old tail cell (21x21 = 441 px!)
+            if let Some(tail) = self.old_tail.take() {
+                surf.fill(self.cell_rect(tail), skin.bg);
+            }
+            // Recolor old head -> body colour, paint new head & food
+            self.draw_segment(surf, self.old_head, skin.muted);
+            self.draw_segment(surf, self.body[0], skin.ink);
+            self.draw_food(surf, skin);
         }
 
-        surf.dirty.take(self.w, self.h)
+        None
+    }
+}
+
+impl SurfaceApp for Snake {
+    fn init(&mut self, w: i32, h: i32, save: &SaveState) {
+        Snake::init(self, w, h, save);
+    }
+
+    fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        Snake::step(self, input, save)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Snake::render(self, surf, &SKIN_MONOCHROME);
     }
 }

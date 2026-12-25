@@ -1,12 +1,12 @@
-//! Sudoku — 9x9 watch-optimized board with bold 3x3 dividers, guaranteed valid randomized
-//! puzzles (band/stack/digit-permuted canonical grid), conflict highlighting, and 1..9 keypad.
+//! Sudoku — 9x9 corner-safe board with bold 3x3 dividers, difficulty skip (EZ/MD/HD),
+//! randomized valid puzzles, conflict highlighting, and corner-safe 1..9 keypad.
 
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame};
+use crate::safe::{EDGE_LEFT, EDGE_RIGHT};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
-// Valid canonical solved 9x9 Sudoku seed; band/row/col/digit permutations produce millions of valid boards.
 const BASE_SOLVED: [u8; 81] = [
     5,3,4,6,7,8,9,1,2,
     6,7,2,1,9,5,3,4,8,
@@ -19,12 +19,15 @@ const BASE_SOLVED: [u8; 81] = [
     3,4,5,2,8,6,1,7,9,
 ];
 
+const HOLES_BY_DIFF: [usize; 3] = [34, 44, 54]; // EZ / MD / HD
+
 pub struct Sudoku {
     w: i32,
     h: i32,
     solution: [u8; 81],
     board: [u8; 81],
     fixed: [bool; 81],
+    diff: u8,
     selected: usize,
     solved: bool,
     dirty: bool,
@@ -39,6 +42,7 @@ impl Sudoku {
             solution: BASE_SOLVED,
             board: [0; 81],
             fixed: [false; 81],
+            diff: 0,
             selected: 0,
             solved: false,
             dirty: true,
@@ -53,13 +57,11 @@ impl Sudoku {
     }
 
     pub fn new_puzzle(&mut self) {
-        // Random digit permutation 1..=9
         let mut dmap = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
         for i in (1..9).rev() {
             let j = (self.rng.next_u32() as usize) % (i + 1);
             dmap.swap(i, j);
         }
-        // Row & col shuffles within each 3-wide band/stack
         let mut rmap = [0usize, 1, 2, 3, 4, 5, 6, 7, 8];
         let mut cmap = [0usize, 1, 2, 3, 4, 5, 6, 7, 8];
         for band in 0..3 {
@@ -80,10 +82,10 @@ impl Sudoku {
         self.board = self.solution;
         self.fixed = [true; 81];
 
-        // Clear 42 symmetric cells for a clean medium puzzle
+        let target = HOLES_BY_DIFF[(self.diff as usize).min(2)];
         let mut cleared = 0;
         let mut guard = 0;
-        while cleared < 42 && guard < 200 {
+        while cleared < target && guard < 280 {
             guard += 1;
             let idx = (self.rng.next_u32() as usize) % 81;
             if self.fixed[idx] {
@@ -135,16 +137,19 @@ impl Sudoku {
         let tx = input.touch_x as i32;
         let ty = input.touch_y as i32;
 
-        // Top right NEW button
-        if ty < 48 && tx >= self.w - 100 {
+        // Corner-safe top strip: left = difficulty (EZ/MD/HD), right = NEW
+        if ty < 60 {
+            if tx < self.w / 2 {
+                self.diff = (self.diff + 1) % 3;
+            }
             self.new_puzzle();
             return HapticCue::Tap;
         }
 
-        // 9x9 board: cell=38 -> 342x342 at (34, 50)
-        let cell = 38;
+        // 9x9 board: cell=34 -> 306x306 centered at (52, 66) (100% corner-safe)
+        let cell = 34;
         let bx = (self.w - 9 * cell) / 2;
-        let by = 50;
+        let by = 66;
         if tx >= bx && tx < bx + 9 * cell && ty >= by && ty < by + 9 * cell {
             let c = ((tx - bx) / cell) as usize;
             let r = ((ty - by) / cell) as usize;
@@ -153,13 +158,15 @@ impl Sudoku {
             return HapticCue::Tap;
         }
 
-        // Bottom 2-row keypad (y = 404..494): Row 1: 1..5, Row 2: 6..9 + X(clear)
-        if ty >= 402 && !self.solved {
-            let kw = 72;
-            let gap = 6;
-            let start_x = (self.w - (5 * kw + 4 * gap)) / 2;
+        // Corner-safe 2-row keypad: Row 1 (y=382..420, x=46..364: 1..5), Row 2 (y=428..466, x=74..336: 6..9 + X)
+        if ty >= 378 && ty <= 476 && !self.solved {
+            let row = if ty < 424 { 0 } else { 1 };
+            let (kw, gap, start_x) = if row == 0 {
+                (58, 7, (self.w - (5 * 58 + 4 * 7)) / 2)
+            } else {
+                (48, 6, (self.w - (5 * 48 + 4 * 6)) / 2)
+            };
             let col = ((tx - start_x) / (kw + gap)).clamp(0, 4) as u8;
-            let row = if ty < 448 { 0 } else { 1 };
             let val = if row == 0 {
                 col + 1
             } else if col < 4 {
@@ -192,18 +199,24 @@ impl Sudoku {
         self.dirty = false;
         surf.clear(skin.bg);
 
-        // Top strip
-        surf.text(34, 18, 2, skin.ink, if self.solved { b"SOLVED" } else { b"SUDOKU" });
-        surf.card(Area::new(self.w - 96, 10, self.w - 34, 40), 14, skin.surface);
-        surf.text_centered(self.w - 65, 18, 2, skin.ink, b"NEW");
+        // Corner-safe top strip inside x=78..332
+        let diff_lbl: &[u8] = match self.diff {
+            0 => b"EZ",
+            1 => b"MD",
+            _ => b"HD",
+        };
+        surf.card(Area::new(EDGE_LEFT, 20, EDGE_LEFT + 64, 52), 16, skin.surface);
+        surf.text_centered(EDGE_LEFT + 32, 29, 2, skin.ink, diff_lbl);
+        surf.text_centered(self.w / 2, 28, 2, skin.ink, if self.solved { b"DONE" } else { b"SUDOKU" });
+        surf.card(Area::new(EDGE_RIGHT - 64, 20, EDGE_RIGHT, 52), 16, skin.surface);
+        surf.text_centered(EDGE_RIGHT - 32, 29, 2, skin.ink, b"NEW");
 
-        let cell = 38;
+        let cell = 34;
         let bx = (self.w - 9 * cell) / 2;
-        let by = 50;
+        let by = 66;
         let bs = 9 * cell;
         surf.fill(Area::new(bx, by, bx + bs, by + bs), skin.bg);
 
-        // Highlight selected row/col/cell
         let sel_r = self.selected / 9;
         let sel_c = self.selected % 9;
         for r in 0..9 {
@@ -226,15 +239,14 @@ impl Sudoku {
                     } else {
                         skin.accent
                     };
-                    surf.number_centered(x0 + cell / 2, y0 + 12, 2, col, v as u32);
+                    surf.number_centered(x0 + cell / 2, y0 + 10, 2, col, v as u32);
                     if conflict {
-                        surf.fill(Area::new(x0 + 10, y0 + cell - 5, x0 + cell - 10, y0 + cell - 3), skin.ink);
+                        surf.fill(Area::new(x0 + 8, y0 + cell - 5, x0 + cell - 8, y0 + cell - 3), skin.ink);
                     }
                 }
             }
         }
 
-        // Hairline + bold 3x3 grid lines
         for i in 0..=9 {
             let bold = i % 3 == 0;
             let col = if bold { skin.ink } else { skin.line };
@@ -245,26 +257,38 @@ impl Sudoku {
             surf.fill(Area::new(bx, y, bx + bs + 1, y + th), col);
         }
 
-        // Bottom 2x5 keypad
-        let kw = 72;
-        let kh = 40;
-        let gap = 6;
-        let start_x = (self.w - (5 * kw + 4 * gap)) / 2;
+        // Corner-safe 2x5 keypad (row 2 inset horizontally to clear bottom bezel curves!)
+        let kh = 38;
         for row in 0..2 {
-            let y0 = 404 + row * 46;
+            let (kw, gap, y0) = if row == 0 { (58, 7, 382) } else { (48, 6, 428) };
+            let start_x = (self.w - (5 * kw + 4 * gap)) / 2;
             for col in 0..5 {
                 let x0 = start_x + col * (kw + gap);
                 surf.card(Area::new(x0, y0, x0 + kw, y0 + kh), 12, skin.surface);
                 if row == 0 {
-                    surf.number_centered(x0 + kw / 2, y0 + 13, 2, skin.ink, (col + 1) as u32);
+                    surf.number_centered(x0 + kw / 2, y0 + 12, 2, skin.ink, (col + 1) as u32);
                 } else if col < 4 {
-                    surf.number_centered(x0 + kw / 2, y0 + 13, 2, skin.ink, (col + 6) as u32);
+                    surf.number_centered(x0 + kw / 2, y0 + 12, 2, skin.ink, (col + 6) as u32);
                 } else {
-                    surf.text_centered(x0 + kw / 2, y0 + 13, 2, skin.muted, b"CLR");
+                    surf.text_centered(x0 + kw / 2, y0 + 12, 2, skin.muted, b"X");
                 }
             }
         }
 
         surf.dirty.take(self.w, self.h)
+    }
+}
+
+impl SurfaceApp for Sudoku {
+    fn init(&mut self, w: i32, h: i32, _save: &SaveState) {
+        Sudoku::init(self, w, h);
+    }
+
+    fn step(&mut self, input: &InputFrame, _save: &mut SaveState) -> HapticCue {
+        Sudoku::step(self, input)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Sudoku::render(self, surf, &SKIN_MONOCHROME);
     }
 }

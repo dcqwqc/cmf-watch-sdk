@@ -1,6 +1,6 @@
 [package]
 name = "openform-arcade"
-description = "Standalone pure B&W games (Circle Pong, Hex Pulse, Watch Bash) for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
+description = "13 standalone pure B&W games for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -15,6 +15,54 @@ test = false
 bench = false
 
 [[bin]]
+name = "tetris"
+path = "src/bin/tetris.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "snake"
+path = "src/bin/snake.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "game-2048"
+path = "src/bin/game_2048.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "slither"
+path = "src/bin/slither.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "chess"
+path = "src/bin/chess.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "minesweeper"
+path = "src/bin/minesweeper.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "sudoku"
+path = "src/bin/sudoku.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "tic-tac-toe"
+path = "src/bin/tic_tac_toe.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "hex-pulse"
 path = "src/bin/hex_pulse.rs"
 test = false
@@ -23,5 +71,17 @@ bench = false
 [[bin]]
 name = "watch-bash"
 path = "src/bin/watch_bash.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "maze"
+path = "src/bin/maze.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "pet"
+path = "src/bin/pet.rs"
 test = false
 bench = false

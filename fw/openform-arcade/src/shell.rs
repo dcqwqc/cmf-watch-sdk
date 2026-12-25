@@ -1,10 +1,12 @@
+#![allow(dead_code)]
+
 //! Shared zero-bloat Wp1Api 1.4/1.5 runner for any `SurfaceApp` game.
 //! Runs at 60 Hz (`16 ms` tick) and flushes every disjoint dirty rect individually via `canvas_flush_area`.
 
 #[path = "../../wp1-loader/src/api.rs"]
 pub mod api;
 
-use api::{Obj, TouchSample, Wp1Api, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP};
+use api::{AccelSample, Obj, TouchSample, Wp1Api, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP};
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::null_mut;
@@ -40,6 +42,26 @@ pub fn run_entry<G: SurfaceApp>(
     msg_id: u8,
     app_ctx: *mut *mut c_void,
 ) -> i32 {
+    run_entry_mode::<G, false>(make, api_ptr, root, msg_id, app_ctx)
+}
+
+pub fn run_entry_tilt<G: SurfaceApp>(
+    make: fn() -> G,
+    api_ptr: *const Wp1Api,
+    root: Obj,
+    msg_id: u8,
+    app_ctx: *mut *mut c_void,
+) -> i32 {
+    run_entry_mode::<G, true>(make, api_ptr, root, msg_id, app_ctx)
+}
+
+fn run_entry_mode<G: SurfaceApp, const TILT: bool>(
+    make: fn() -> G,
+    api_ptr: *const Wp1Api,
+    root: Obj,
+    msg_id: u8,
+    app_ctx: *mut *mut c_void,
+) -> i32 {
     if api_ptr.is_null() || app_ctx.is_null() {
         return -22;
     }
@@ -48,7 +70,7 @@ pub fn run_entry<G: SurfaceApp>(
         return -95;
     }
     match msg_id {
-        api::MSG_VIEW_LAYOUT => layout(make, api, root, app_ctx),
+        api::MSG_VIEW_LAYOUT => layout::<G, TILT>(make, api, root, app_ctx),
         api::MSG_VIEW_DELETE => {
             let st = unsafe { *app_ctx } as *mut Wp1App<G>;
             if !st.is_null() {
@@ -61,7 +83,7 @@ pub fn run_entry<G: SurfaceApp>(
     }
 }
 
-fn layout<G: SurfaceApp>(
+fn layout<G: SurfaceApp, const TILT: bool>(
     make: fn() -> G,
     api: &Wp1Api,
     root: Obj,
@@ -108,7 +130,7 @@ fn layout<G: SurfaceApp>(
     s.game.render(&mut surf);
     (api.canvas_flush)(s.canvas);
 
-    s.timer = (api.timer_create)(on_tick::<G>, TICK_MS, raw as Obj);
+    s.timer = (api.timer_create)(on_tick::<G, TILT>, TICK_MS, raw as Obj);
     0
 }
 
@@ -148,7 +170,7 @@ extern "C" fn on_touch<G: SurfaceApp>(sample: *const TouchSample, user: Obj) {
     }
 }
 
-extern "C" fn on_tick<G: SurfaceApp>(timer: Obj) {
+extern "C" fn on_tick<G: SurfaceApp, const TILT: bool>(timer: Obj) {
     if timer.is_null() {
         return;
     }
@@ -159,14 +181,22 @@ extern "C" fn on_tick<G: SurfaceApp>(timer: Obj) {
     let s = unsafe { &mut *st };
     let api = unsafe { &*s.api };
 
+    let (tilt_x_mg, tilt_y_mg) = if TILT {
+        let mut acc = AccelSample { x: 0.0, y: 0.0, z: 0.0 };
+        let _ = (api.read_accel)(&mut acc);
+        ((acc.x * 1000.0) as i16, (acc.y * 1000.0) as i16)
+    } else {
+        (0, 0)
+    };
+
     let input = InputFrame {
         touch_down: s.touch_down,
         touch_just_pressed: s.pending_press,
         touch_just_released: s.pending_release,
         touch_x: s.touch_x,
         touch_y: s.touch_y,
-        tilt_x_mg: 0,
-        tilt_y_mg: 0,
+        tilt_x_mg,
+        tilt_y_mg,
         dt_ms: TICK_MS as u16,
     };
     s.pending_press = false;
@@ -178,7 +208,6 @@ extern "C" fn on_tick<G: SurfaceApp>(timer: Obj) {
     let mut surf = Surface::new(fb, W, H);
     s.game.render(&mut surf);
 
-    // Flush each disjoint dirty rectangle separately so QSPI never transfers empty black space!
     let n = surf.dirty.finalize(W, H);
     for area in &surf.dirty.slice()[..n] {
         (api.canvas_flush_area)(
@@ -190,7 +219,6 @@ extern "C" fn on_tick<G: SurfaceApp>(timer: Obj) {
         );
     }
 
-    // Trigger haptic feedback AFTER pixels are queued so vibration never delays the frame!
     match cue {
         HapticCue::None => {}
         HapticCue::Tap => { let _ = (api.motor_buzz)(70, 0); }

@@ -6,6 +6,8 @@
 
 use crate::math::{cos_q12, sin_q12, Rng, Q12};
 use crate::raster::{Area, Surface, BLACK, DIM_LINE, GREY, SILVER, WHITE};
+use crate::safe::{draw_top_bar, hit_top_right_pill};
+use crate::skin::SKIN_MONOCHROME;
 use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const MAX_WAVES: usize = 5;
@@ -32,6 +34,7 @@ pub struct HexPulse {
     spawn_cd: i32,
     elapsed_ms: u32,
     last_sec: u32,
+    level: u8,
     best_tenths: u32,
     alive: bool,
     cooldown: u8,
@@ -46,7 +49,7 @@ impl HexPulse {
             h: 502,
             cx: 205,
             cy: 268,
-            outer_r: 176,
+            outer_r: 170,
             inner_r: 36,
             player_ang: 16384,
             world_rot: 0,
@@ -58,6 +61,7 @@ impl HexPulse {
             spawn_cd: 0,
             elapsed_ms: 0,
             last_sec: u32::MAX,
+            level: 1,
             best_tenths: 0,
             alive: true,
             cooldown: 0,
@@ -120,6 +124,13 @@ impl SurfaceApp for HexPulse {
     }
 
     fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        // Corner-safe top-right L1+ level/speed skip
+        if input.touch_just_pressed && hit_top_right_pill(input.touch_x as i32, input.touch_y as i32) {
+            self.level = if self.level >= 9 { 1 } else { self.level + 1 };
+            self.last_sec = u32::MAX;
+            return HapticCue::Tap;
+        }
+
         if !self.alive {
             if self.cooldown > 0 {
                 self.cooldown -= 1;
@@ -138,11 +149,12 @@ impl SurfaceApp for HexPulse {
             save.best_hex_tenths = tenths;
         }
 
+        let lvl_bonus = (self.level.saturating_sub(1) as i32) * 35;
         let dir = if (self.elapsed_ms / 8000) & 1 == 0 { 1 } else { -1 };
-        let rot_speed = 11 + ((self.elapsed_ms / 4000).min(12) as i32);
+        let rot_speed = 11 + ((self.elapsed_ms / 4000).min(12) as i32) + (self.level as i32);
         self.world_rot = self.world_rot.wrapping_add((dir * rot_speed * dt / 16) as u16);
 
-        if input.touch_down {
+        if input.touch_down && (input.touch_y as i32) > 64 {
             let turn = (58 * dt) as u16;
             if (input.touch_x as i32) < self.cx {
                 self.player_ang = self.player_ang.wrapping_add(turn);
@@ -154,10 +166,10 @@ impl SurfaceApp for HexPulse {
         self.spawn_cd -= dt;
         if self.spawn_cd <= 0 {
             self.spawn_wave();
-            self.spawn_cd = (900 - ((self.elapsed_ms / 60).min(380) as i32)).max(460);
+            self.spawn_cd = (900 - lvl_bonus - ((self.elapsed_ms / 60).min(340) as i32)).max(360);
         }
 
-        let speed_q8 = 340 + ((self.elapsed_ms / 50).min(280) as i32);
+        let speed_q8 = 340 + lvl_bonus + ((self.elapsed_ms / 50).min(260) as i32);
         let player_r = self.inner_r + 16;
         let rel_ang = self.player_ang.wrapping_sub(self.world_rot);
         let player_sector = ((rel_ang as u32 * 6) / 65536).min(5) as u8;
@@ -233,12 +245,11 @@ impl SurfaceApp for HexPulse {
         let py = self.cy + (sin_q12(self.player_ang) * pr) / Q12;
         surf.disc_aa((px, py), 7, WHITE);
 
-        // Update top numeric timer ONLY once per second (or on full redraw)
+        // Corner-safe top HUD (updates only once per second or on level skip)
         if secs != self.last_sec {
             self.last_sec = secs;
-            let hud = Area::new(self.cx - 80, 18, self.cx + 80, 74);
-            surf.fill(hud, BLACK);
-            surf.big_number_centered(self.cx, 46, 44, 7, WHITE, secs);
+            let pill = [b'L', b'0' + self.level.min(9), b'+'];
+            draw_top_bar(surf, b"BEST", self.best_tenths / 10, Some(secs), &pill, &SKIN_MONOCHROME);
         }
 
         if !self.alive {

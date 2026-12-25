@@ -3,8 +3,9 @@
 
 use crate::math::{angle_diff, atan2_u16, cos_q12, sin_q12, Rng, Q12};
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame, SaveState};
+use crate::safe::{draw_overlay, draw_top_bar, hit_top_right_pill, BODY_BOTTOM, BODY_TOP};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const MAX_SEG: usize = 36;
 const FOOD_N: usize = 16;
@@ -43,6 +44,7 @@ pub struct Slither {
     food: [(i16, i16, bool); FOOD_N],
     score: u32,
     best: u32,
+    level: u8,
     tick: u32,
     full_redraw: bool,
     hud_dirty: bool,
@@ -59,6 +61,7 @@ impl Slither {
             food: [(0, 0, false); FOOD_N],
             score: 0,
             best: 0,
+            level: 1,
             tick: 0,
             full_redraw: true,
             hud_dirty: false,
@@ -92,16 +95,16 @@ impl Slither {
     }
 
     fn random_food(&mut self, idx: usize) {
-        let x = self.rng.range(36, self.w - 36) as i16;
-        let y = self.rng.range(72, self.h - 36) as i16;
+        let x = self.rng.range(42, self.w - 42) as i16;
+        let y = self.rng.range(BODY_TOP + 16, BODY_BOTTOM - 16) as i16;
         self.spawn_food_at(idx, x, y);
     }
 
     pub fn reset(&mut self) {
-        self.player = self.spawn_worm(self.w / 2, self.h / 2, 10);
+        self.player = self.spawn_worm(self.w / 2, (BODY_TOP + BODY_BOTTOM) / 2, 10);
         for i in 0..BOT_N {
-            let bx = self.rng.range(60, self.w - 60);
-            let by = self.rng.range(90, self.h - 60);
+            let bx = self.rng.range(64, self.w - 64);
+            let by = self.rng.range(BODY_TOP + 24, BODY_BOTTOM - 24);
             self.bots[i] = self.spawn_worm(bx, by, 8);
         }
         for i in 0..FOOD_N {
@@ -136,6 +139,13 @@ impl Slither {
     }
 
     pub fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        // Corner-safe top-right L1+ speed skip
+        if input.touch_just_pressed && hit_top_right_pill(input.touch_x as i32, input.touch_y as i32) {
+            self.level = if self.level >= 9 { 1 } else { self.level + 1 };
+            self.hud_dirty = true;
+            return HapticCue::Tap;
+        }
+
         if !self.player.alive {
             if input.touch_just_pressed {
                 self.reset();
@@ -148,7 +158,7 @@ impl Slither {
         let px = self.player.hx >> 8;
         let py = self.player.hy >> 8;
 
-        if input.touch_down {
+        if input.touch_down && (input.touch_y as i32) > 64 {
             let dx = input.touch_x as i32 - px;
             let dy = input.touch_y as i32 - py;
             if dx * dx + dy * dy > 16 * 16 {
@@ -158,14 +168,15 @@ impl Slither {
             }
         }
 
-        let (min_x, max_x, min_y, max_y) = (24, self.w - 24, 66, self.h - 24);
-        Self::advance_worm(&mut self.player, 760, min_x, max_x, min_y, max_y);
+        let (min_x, max_x, min_y, max_y) = (30, self.w - 30, BODY_TOP + 10, BODY_BOTTOM - 10);
+        let spd_add = (self.level.saturating_sub(1) as i32) * 55;
+        Self::advance_worm(&mut self.player, 740 + spd_add, min_x, max_x, min_y, max_y);
 
         for i in 0..BOT_N {
             if !self.bots[i].alive {
                 if self.tick % 90 == (i as u32) * 30 {
-                    let bx = self.rng.range(50, self.w - 50);
-                    let by = self.rng.range(80, self.h - 50);
+                    let bx = self.rng.range(54, self.w - 54);
+                    let by = self.rng.range(BODY_TOP + 22, BODY_BOTTOM - 22);
                     self.bots[i] = self.spawn_worm(bx, by, 8);
                 }
                 continue;
@@ -184,7 +195,7 @@ impl Slither {
             }
             let diff = angle_diff(tgt, self.bots[i].ang).clamp(-1800, 1800);
             self.bots[i].ang = self.bots[i].ang.wrapping_add(diff as u16);
-            Self::advance_worm(&mut self.bots[i], 620, min_x, max_x, min_y, max_y);
+            Self::advance_worm(&mut self.bots[i], 600 + spd_add, min_x, max_x, min_y, max_y);
         }
 
         let mut cue = HapticCue::None;
@@ -272,10 +283,8 @@ impl Slither {
     }
 
     fn draw_hud(&self, surf: &mut Surface, skin: &Skin) {
-        surf.fill(Area::new(14, 10, self.w - 14, 48), skin.bg);
-        surf.number_centered(self.w / 2, 18, 2, skin.ink, self.score);
-        surf.text(24, 20, 1, skin.muted, b"BEST");
-        surf.number_centered(42, 34, 1, skin.muted, self.best);
+        let pill = [b'L', b'0' + self.level.min(9), b'+'];
+        draw_top_bar(surf, b"BEST", self.best, Some(self.score), &pill, skin);
     }
 
     pub fn render(&mut self, surf: &mut Surface, skin: &Skin) -> Option<Area> {
@@ -285,11 +294,11 @@ impl Slither {
             surf.clear(skin.bg);
             self.draw_hud(surf, skin);
 
-            // Subtle arena border
-            surf.fill(Area::new(14, 54, self.w - 14, 56), skin.line);
-            surf.fill(Area::new(14, self.h - 14, self.w - 14, self.h - 12), skin.line);
-            surf.fill(Area::new(14, 54, 16, self.h - 12), skin.line);
-            surf.fill(Area::new(self.w - 16, 54, self.w - 14, self.h - 12), skin.line);
+            // Corner-safe arena border (x=20..390, y=BODY_TOP..BODY_BOTTOM)
+            surf.fill(Area::new(20, BODY_TOP, self.w - 20, BODY_TOP + 2), skin.line);
+            surf.fill(Area::new(20, BODY_BOTTOM, self.w - 20, BODY_BOTTOM + 2), skin.line);
+            surf.fill(Area::new(20, BODY_TOP, 22, BODY_BOTTOM + 2), skin.line);
+            surf.fill(Area::new(self.w - 22, BODY_TOP, self.w - 20, BODY_BOTTOM + 2), skin.line);
 
             for &(fx, fy, active) in &self.food {
                 if active {
@@ -310,11 +319,9 @@ impl Slither {
                 surf.disc_aa((self.player.seg[i].0 as i32, self.player.seg[i].1 as i32), r, col);
             }
             if !self.player.alive {
-                surf.card(Area::new(105, 220, 305, 300), 16, skin.surface);
-                surf.text_centered(self.w / 2, 240, 3, skin.ink, b"OVER");
-                surf.text_centered(self.w / 2, 274, 1, skin.muted, b"TAP TO RETRY");
+                draw_overlay(surf, b"OVER", b"TAP TO RETRY", skin);
             }
-            return None; // disjoint DirtyList flushed directly by openform-games
+            return None;
         }
 
         if !self.player.alive {
@@ -326,7 +333,6 @@ impl Slither {
             self.draw_hud(surf, skin);
         }
 
-        // Incremental erase: ONLY old tails + previous head ring (zero full-screen clears!)
         surf.fill(Area::at((self.player.old_tail.0 as i32, self.player.old_tail.1 as i32), 9), skin.bg);
         for b in &self.bots {
             if b.alive {
@@ -334,14 +340,12 @@ impl Slither {
             }
         }
 
-        // Redraw food orbs (tiny 9x9 discs)
         for &(fx, fy, active) in &self.food {
             if active {
                 surf.disc_aa((fx as i32, fy as i32), 4, skin.muted);
             }
         }
 
-        // Redraw leading 2 segments of each bot + player (smooth motion, minimal pixels)
         for b in &self.bots {
             if !b.alive { continue; }
             if b.len > 1 {
@@ -355,5 +359,19 @@ impl Slither {
         surf.disc_aa((self.player.seg[0].0 as i32, self.player.seg[0].1 as i32), 8, skin.ink);
 
         None
+    }
+}
+
+impl SurfaceApp for Slither {
+    fn init(&mut self, w: i32, h: i32, save: &SaveState) {
+        Slither::init(self, w, h, save);
+    }
+
+    fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        Slither::step(self, input, save)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = Slither::render(self, surf, &SKIN_MONOCHROME);
     }
 }

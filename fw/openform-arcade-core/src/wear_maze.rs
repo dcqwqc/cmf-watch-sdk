@@ -3,8 +3,9 @@
 
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::skin::Skin;
-use crate::{HapticCue, InputFrame, SaveState};
+use crate::safe::{draw_top_bar, hit_top_right_pill};
+use crate::skin::{Skin, SKIN_MONOCHROME};
+use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const MW: usize = 9;
 const MH: usize = 11;
@@ -54,9 +55,10 @@ impl WearMaze {
     pub fn init(&mut self, w: i32, h: i32, save: &SaveState) {
         self.w = w;
         self.h = h;
-        self.cell_px = ((w - 48) / MW as i32).min((h - 90) / MH as i32);
+        // Keep full 9x11 maze inside corner-safe vertical band (y=74..426 -> 352 px)
+        self.cell_px = ((w - 64) / MW as i32).min((h - 150) / MH as i32);
         self.ox = (w - self.cell_px * MW as i32) / 2;
-        self.oy = 62;
+        self.oy = 76;
         self.level = 1;
         self.best_level = save.best_maze.max(1);
         self.generate_maze();
@@ -107,10 +109,21 @@ impl WearMaze {
     }
 
     pub fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        // Corner-safe top-right SKIP button to jump to next level
+        if input.touch_just_pressed && hit_top_right_pill(input.touch_x as i32, input.touch_y as i32) {
+            self.level += 1;
+            if self.level > self.best_level {
+                self.best_level = self.level;
+                save.best_maze = self.best_level;
+            }
+            self.generate_maze();
+            return HapticCue::Tap;
+        }
+
         // Combine STK8321 wrist tilt + direct touch-pull fallback
         let mut ax = (input.tilt_x_mg as i32) / 3;
         let mut ay = (input.tilt_y_mg as i32) / 3;
-        if input.touch_down {
+        if input.touch_down && (input.touch_y as i32) > 64 {
             let mx = self.ox + (self.bx >> 8);
             let my = self.oy + (self.by >> 8);
             ax += (input.touch_x as i32 - mx).clamp(-140, 140) * 2;
@@ -205,11 +218,8 @@ impl WearMaze {
             self.dirty_full = false;
             surf.clear(skin.bg);
 
-            // Clean top strip
-            surf.text(34, 22, 2, skin.muted, b"LVL");
-            surf.number_centered(92, 22, 2, skin.ink, self.level);
-            surf.text(self.w - 116, 22, 2, skin.muted, b"BEST");
-            surf.number_centered(self.w - 42, 22, 2, skin.muted, self.best_level);
+            // Corner-safe top strip with SKIP button
+            draw_top_bar(surf, b"BEST", self.best_level, Some(self.level), b"SKIP", skin);
 
             for r in 0..MH {
                 for c in 0..MW {
@@ -219,7 +229,7 @@ impl WearMaze {
             surf.ring_aa((gx, gy), 10, 2, skin.ink);
             surf.disc_aa((mx, my), 9, skin.accent);
             self.prev_pos = (mx, my);
-            return surf.dirty.take(self.w, self.h);
+            return None;
         }
 
         // Skip flush completely when marble hasn't moved a pixel
@@ -248,6 +258,20 @@ impl WearMaze {
 
         surf.disc_aa((mx, my), 9, skin.accent);
         self.prev_pos = (mx, my);
-        surf.dirty.take(self.w, self.h)
+        None
+    }
+}
+
+impl SurfaceApp for WearMaze {
+    fn init(&mut self, w: i32, h: i32, save: &SaveState) {
+        WearMaze::init(self, w, h, save);
+    }
+
+    fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue {
+        WearMaze::step(self, input, save)
+    }
+
+    fn render(&mut self, surf: &mut Surface) {
+        let _ = WearMaze::render(self, surf, &SKIN_MONOCHROME);
     }
 }
