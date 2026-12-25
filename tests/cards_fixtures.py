@@ -111,6 +111,7 @@ def vectors() -> list[dict]:
         ("card-timer", [], card("timer")),
         ("delta-replaces-two-ops", [base],
          packet(indexed(0, rect(color=0xF800)) + indexed(1, text(value="Neu")), kind=2, revision=5, base=4)),
+        ("delta-empty-renews-ttl", [base], packet(kind=2, revision=5, base=4, ttl=300)),
         ("clear", [base], packet(kind=3, revision=5, ttl=0)),
         ("expire", [base], packet(kind=4, revision=5, ttl=0)),
         ("full-after-wrap", [packet(rect(), revision=65535)], packet(rect(), revision=1)),

@@ -3,7 +3,7 @@ use core::fmt::Write;
 use crate::draw::{self, Align};
 use crate::packet::{ARC, DRAG, HAPTIC, HEADER, MAX_PACKET, RECT, TAP, TEXT, TOUCH_ZONE};
 use crate::raster::Area;
-use crate::tokens::{Skin, L, M, S, XL};
+use crate::tokens::{Skin, DISPLAY_RADIUS, L, M, S, XL};
 use crate::{HEIGHT, WIDTH};
 
 pub const PRIMARY: u8 = 1;
@@ -262,7 +262,8 @@ pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, bu
         Card::Recipe { heading, text, running, remaining } => {
             if remaining > 0 {
                 let button = Area::new(65, 372, 345, 460);
-                o.rect(button, k.accent, k.control_radius);
+                let inset = button.x0.max(HEIGHT - button.y1);
+                o.rect(button, k.accent, k.control_radius.min((DISPLAY_RADIUS - inset) as u8));
                 let icon = if running { "⏸" } else { "⏵" };
                 let label = Short::new(format_args!("{icon} {}", clock(remaining).get()));
                 o.centered_in(button, 390, k.on_accent, M, label.get());
