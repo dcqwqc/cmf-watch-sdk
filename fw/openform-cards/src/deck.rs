@@ -13,7 +13,7 @@ const SMALL: u8 = 1;
 const BODY: u8 = 2;
 const TEXT_EXPIRED: &str = "Expired";
 const TEXT_OFFLINE: &str = "Offline";
-pub const TEXT_UNPAIRED: &str = "Connect this watch in Openform";
+pub const TEXT_UNPAIRED: &str = "Connect this watch in OpenForm";
 
 pub const UP: u8 = 0;
 pub const DOWN: u8 = 1;

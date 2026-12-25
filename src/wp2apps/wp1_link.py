@@ -1,4 +1,4 @@
-"""Host end of the sealed link to the Openform app on the Watch Pro 1. Contract: docs/openform-cards.md."""
+"""Host end of the sealed link to the OpenForm app on the Watch Pro 1. Contract: docs/openform-cards.md."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 [package]
 name = "openform-cards"
-description = "Openform on CMF Watch Pro 1: surface packets, renderer and sealed link (library) plus the watch app"
+description = "OpenForm on CMF Watch Pro 1: surface packets, renderer and sealed link (library) plus the watch app"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

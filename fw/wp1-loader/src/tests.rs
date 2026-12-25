@@ -211,7 +211,7 @@ impl Watch {
             *w = World { now: 50_000, ..World::default() };
             w.files.insert("WP1A00.BIN".into(), package("OpenForm Canvas"));
             w.files.insert("WP1D00.DAT".into(), b"drawing".to_vec());
-            w.files.insert("WP1A03.BIN".into(), package("Openform"));
+            w.files.insert("WP1A03.BIN".into(), package("OpenForm"));
         });
         Watch { ctx: null_mut(), _turn: turn }
     }
@@ -255,7 +255,7 @@ impl Watch {
     }
 
     fn shows_list(&self) -> bool {
-        self.running().is_none() && world(|w| w.labels.iter().any(|l| l == "Openform") && w.labels.len() > 3)
+        self.running().is_none() && world(|w| w.labels.iter().any(|l| l == "OpenForm") && w.labels.len() > 3)
     }
 }
 
@@ -315,7 +315,7 @@ fn when_the_firmware_closes_the_view_the_next_open_soon_after_shows_the_list() {
     assert!(w.shows_list());
     w.close();
     w.open();
-    assert_eq!(w.running(), Some(3), "the list is shown once, then Openform opens again");
+    assert_eq!(w.running(), Some(3), "the list is shown once, then OpenForm opens again");
     w.close();
     pass(10_001);
     w.open();
@@ -351,7 +351,7 @@ fn a_start_that_fails_shows_the_list_every_time() {
         assert!(!has("WP1APP.FLG"));
         w.close();
     }
-    let mut broken = package("Openform");
+    let mut broken = package("OpenForm");
     *broken.last_mut().unwrap() ^= 1;
     world(|w| {
         w.app_rc = 0;
@@ -383,7 +383,7 @@ fn other_apps_and_their_files_are_left_alone() {
     assert_eq!(world(|w| w.files.clone()), before);
     world(|w| w.files.remove("WP1A03.BIN"));
     w.open();
-    assert_eq!(w.running(), None, "only Openform starts by itself");
+    assert_eq!(w.running(), None, "only OpenForm starts by itself");
     w.close();
 }
 

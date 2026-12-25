@@ -52,7 +52,7 @@ impl Pad {
     pub fn render(&self, s: &mut Surface) {
         s.fill(Area::new(0, 0, WIDTH, HEIGHT), tokens::CANVAS);
         let title = Area::new(100, 34, WIDTH - 100, 58);
-        draw::text(s, title, tokens::MUTED, 1, Align::Center, "Code from Openform");
+        draw::text(s, title, tokens::MUTED, 1, Align::Center, "Code from OpenForm");
         let mut shown = [b' '; CODE + GROUPS - 1];
         for i in 0..CODE {
             shown[i + i / 4] = if i < self.count { self.code[i] } else { b'-' };

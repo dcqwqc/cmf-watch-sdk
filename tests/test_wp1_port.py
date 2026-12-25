@@ -1,12 +1,15 @@
-"""The whole Openform app on this machine: button, sealed link, pairing, declaration. No radio, no watch."""
+"""The whole OpenForm app on this machine: button, sealed link, pairing, declaration. No radio, no watch."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import random
 import re
 import unittest
+
+from PIL import Image, ImageChops
 
 from tests import cards_fixtures as fx
 from wp2apps import wp1_cards as cards, wp1_link as wl
@@ -295,6 +298,22 @@ class Link(unittest.TestCase):
                 bad[rng.randrange(len(bad))] ^= 1 << rng.randrange(8)
                 self.assertIsNone(host.open(bytes(bad)))
                 self.assertIsNotNone(host.open(reply))
+
+
+class OwnScreens(unittest.TestCase):
+    def check(self, port: cards.Port, name: str):
+        picture, path = port.picture(), ROOT / f"tests/fixtures/cards/{name}.png"
+        if os.environ.get("OFC_BLESS"):
+            picture.save(path, optimize=True)
+        golden = Image.open(path).convert("RGBA")
+        self.assertIsNone(ImageChops.difference(picture, golden).getbbox(alpha_only=False), name)
+
+    def test_the_connection_sentence_and_the_code_screen(self):
+        port = cards.Port()
+        self.check(port, "unpaired")
+        port.message(wl.HostLink(CODE, lambda _: None).pair_message())
+        type_code(port, CODE[:6])
+        self.check(port, "pairing")
 
 
 class Declaration(unittest.TestCase):

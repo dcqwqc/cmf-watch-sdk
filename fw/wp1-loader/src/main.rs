@@ -44,7 +44,7 @@ const TEXT_WHITE: u16 = 0xFFFF;
 const TEXT_MUTED: u16 = 0x9CF3;
 const TEXT_DARK: u16 = 0x0841;
 
-const AUTOSTART: &[u8] = b"Openform\0";
+const AUTOSTART: &[u8] = b"OpenForm\0";
 const SETTLED_MS: u32 = 10_000;
 const LEFT_MS: u32 = 10_000;
 const IN_PLACE_MAX: usize = 256;

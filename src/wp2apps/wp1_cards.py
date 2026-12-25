@@ -59,7 +59,7 @@ def library() -> ctypes.CDLL:
 
 def compose(kind: str, *fields: object, surface_id: int = 1, revision: int = 1,
             ttl: int = 600) -> bytes:
-    """A made-up card as a full packet, for setup and tests. Real surfaces come from Openform."""
+    """A made-up card as a full packet, for setup and tests. Real surfaces come from OpenForm."""
     spec = "\x1f".join([kind, *map(str, fields)]).encode()
     out = ctypes.create_string_buffer(MAX_PACKET)
     n = library().ofc_compose(surface_id, revision, ttl, spec, len(spec), out)
