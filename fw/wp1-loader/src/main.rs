@@ -6,14 +6,14 @@
 //! - Scans `/NOR:/WP1A00.BIN` .. `/NOR:/WP1A15.BIN` for valid `WP2A` `KIND_APP` packages.
 //! - Renders a native LVGL 410x502 launcher showing live battery % + clickable installed app rows.
 //! - Tapping an app row arms an app-level Crash Guard (`/NOR:/WP1APP.FLG`), relocates the app into
-//!   `ui_mem` `RES` RAM (`0x180F4800+`), passes `&API_TABLE` (`WP1L` ABI 1.1) so apps need zero
+//!   `ui_mem` `RES` RAM (`0x180F4800+`), passes `&API_TABLE` (`WP1L` ABI 1.4) so apps need zero
 //!   stock firmware addresses, and runs it live.
 //! - Side button while an app runs cleanly tears down the app, frees `RES` RAM, and returns to the
 //!   launcher; side button on the launcher pops back to the stock watch UI.
 
 mod api;
 
-use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, Wp1Api, WP1_APP_SLOTS};
+use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, TouchCb, TouchSample, Wp1Api, WP1_APP_SLOTS};
 use core::arch::asm;
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
@@ -26,20 +26,27 @@ type FsFile = [u8; 0x2C];
 static ALLOC_TAG: [u8; 10] = *b"wp1_ld_ui\0";
 static APP_ALLOC_TAG: [u8; 10] = *b"wp1_app_s\0";
 static APP_GUARD_PATH: &[u8] = b"/NOR:/WP1APP.FLG\0";
+static MSG_IN_PATH: &[u8] = b"/NOR:/WP1MSG.IN\0";
+static MSG_OUT_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 
-// Launcher RGB565 palette.
-const BG_DEEP: u16 = 0x0883;     // #081018
-const CARD_PANEL: u16 = 0x1947;  // #182838
-const ACCENT_CYAN: u16 = 0x47BF; // #40F4FF
-const GUARD_RED: u16 = 0xE228;   // #E04440
-const BTN_AMBER: u16 = 0xFCC0;   // #FF9800
-const TEXT_WHITE: u16 = 0xFFFF;
-const TEXT_MUTED: u16 = 0x9CF3;
-const TEXT_DARK: u16 = 0x0841;
+// Strict monochrome OLED palette matching stock CMF Watch Pro 1 app list (zero colour, zero blue tint).
+const BG_BLACK: u16 = 0x0000;    // #000000 true OLED black
+const ICON_BG: u16 = 0x2104;     // #202020 pure neutral dark grey circle (R=4, G=8, B=4)
+const PILL_BG: u16 = 0x18C3;     // #181818 subtle neutral grey for pagination pill
+const TEXT_WHITE: u16 = 0xFFFF;  // #FFFFFF pure white
+const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
 const LV_ALIGN_CENTER: u8 = 9;
+const LV_EVENT_PRESSED: u32 = 1;
+const LV_EVENT_PRESSING: u32 = 2;
+const LV_EVENT_PRESS_LOST: u32 = 3;
 const LV_EVENT_CLICKED: u32 = 7;
+const LV_EVENT_RELEASED: u32 = 8;
 const LV_OBJ_FLAG_CLICKABLE: u32 = 0x2;
+const LV_OBJ_FLAG_SCROLLABLE: u32 = 1 << 4;
+const LV_OBJ_FLAG_PRESS_LOCK: u32 = 1 << 13;
+const LV_OBJ_FLAG_GESTURE_BUBBLE: u32 = 1 << 15;
+const TOUCH_HOOKS: usize = 4;
 const LV_STYLE_BG_COLOR: u32 = 0x20;
 const LV_STYLE_BG_OPA: u32 = 0x21;
 const LV_STYLE_RADIUS: u32 = 0x60;
@@ -72,10 +79,26 @@ struct RowClick {
 }
 
 #[repr(C)]
+struct PageClick {
+    loader: *mut LoaderState,
+    delta: i8,
+}
+
+#[repr(C)]
+struct TouchHook {
+    cb: Option<TouchCb>,
+    user: Obj,
+    last_x: i16,
+    last_y: i16,
+    seen: u8,
+}
+
+#[repr(C)]
 struct LoaderState {
     view_id: u16,
     running_slot: u8,
     app_guard_tripped: u8,
+    page: u8,
     scr: Obj,
     launcher_root: Obj,
     app_root: Obj,
@@ -85,8 +108,10 @@ struct LoaderState {
     font_open: u32,
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
-    row_clicks: [RowClick; 4],
-    status_buf: [u8; 64],
+    row_clicks: [RowClick; 5],
+    page_clicks: [PageClick; 2],
+    initials: [[u8; 2]; 5],
+    touch: [TouchHook; TOUCH_HOOKS],
 }
 
 // --- Wp1Api implementation ---
@@ -288,6 +313,12 @@ struct CanvasHandle {
     dsc: LvImgDsc,
 }
 
+/// Writes the canvas out of the CPU cache: the display engine reads PSRAM directly.
+fn clean_pixels(dsc: &LvImgDsc) {
+    stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(dsc.data, dsc.data_size);
+    stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+}
+
 extern "C" fn api_canvas_create(parent: Obj, x: i32, y: i32, w: u16, h: u16) -> Obj {
     if parent.is_null() || w == 0 || h == 0 || w > api::SCREEN_WIDTH || h > api::SCREEN_HEIGHT {
         return null_mut();
@@ -319,12 +350,13 @@ extern "C" fn api_canvas_create(parent: Obj, x: i32, y: i32, w: u16, h: u16) -> 
             data_size: byte_len,
             data: pixels as *const u8,
         };
-        stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, x, y);
-        stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
-            img,
-            &(*ch).dsc as *const LvImgDsc as *const c_void,
-        );
+        clean_pixels(&(*ch).dsc); // or the first frames show what the memory held before
     }
+    stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, x, y);
+    stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
+        img,
+        unsafe { &(*ch).dsc as *const LvImgDsc as *const c_void },
+    );
     ch as Obj
 }
 
@@ -339,9 +371,42 @@ extern "C" fn api_canvas_flush(canvas: Obj) {
     if canvas.is_null() {
         return;
     }
-    let img = unsafe { (*(canvas as *const CanvasHandle)).img_obj };
+    let ch = unsafe { &*(canvas as *const CanvasHandle) };
+    let img = ch.img_obj;
     if !img.is_null() {
+        clean_pixels(&ch.dsc);
         stock!(api::LV_OBJ_INVALIDATE, fn(Obj) -> ())(img);
+    }
+}
+
+extern "C" fn api_canvas_flush_area(canvas: Obj, x: i32, y: i32, w: i32, h: i32) {
+    if canvas.is_null() {
+        return;
+    }
+    let ch = unsafe { &*(canvas as *const CanvasHandle) };
+    if ch.img_obj.is_null() {
+        return;
+    }
+    let (cw, chh) = ((ch.dsc.header >> 10 & 0x7FF) as i32, (ch.dsc.header >> 21) as i32);
+    let (x0, y0) = (x.max(0), y.max(0));
+    let (x1, y1) = (x.saturating_add(w).min(cw), y.saturating_add(h).min(chh));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    // whole cache lines around the rows that changed
+    let row = 2 * cw as u32;
+    let from = (ch.pixels as u32 + row * y0 as u32) & !31;
+    let end = (ch.pixels as u32 + row * y1 as u32 + 31) & !31;
+    stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(from as *const u8, end - from);
+    stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+    let at = unsafe { *((ch.img_obj as *const u8).add(api::LV_OBJ_COORDS) as *const [i32; 2]) };
+    let area = [at[0] + x0, at[1] + y0, at[0] + x1 - 1, at[1] + y1 - 1];
+    stock!(api::LV_OBJ_INVALIDATE_AREA, fn(Obj, *const [i32; 4]) -> ())(ch.img_obj, &area);
+}
+
+extern "C" fn api_panel_set_color(panel: Obj, rgb565: u16) {
+    if !panel.is_null() {
+        local_style(panel, LV_STYLE_BG_COLOR, rgb565 as u32);
     }
 }
 
@@ -350,19 +415,234 @@ extern "C" fn api_canvas_destroy(canvas: Obj) {
         return;
     }
     let ch = canvas as *mut CanvasHandle;
-    unsafe {
-        let img = (*ch).img_obj;
-        if !img.is_null() {
-            stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(img);
-            (*ch).img_obj = null_mut();
-        }
-        let px = (*ch).pixels as *mut u8;
-        if !px.is_null() {
+    let img = unsafe { (*ch).img_obj };
+    if !img.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(img);
+        unsafe { (*ch).img_obj = null_mut() };
+    }
+    let px = unsafe { (*ch).pixels as *mut u8 };
+    if !px.is_null() {
+        unsafe {
             res_free(px);
             (*ch).pixels = null_mut();
         }
     }
     api_free(canvas as *mut u8);
+}
+
+extern "C" fn api_touch_attach(obj: Obj, cb: TouchCb, user: Obj) -> i32 {
+    let ld = unsafe { ACTIVE_LOADER };
+    if obj.is_null() || ld.is_null() {
+        return -22;
+    }
+    let hooks = unsafe { &mut (*ld).touch };
+    let Some(hook) = hooks.iter_mut().find(|h| h.cb.is_none()) else {
+        return -12;
+    };
+    *hook = TouchHook { cb: Some(cb), user, last_x: 0, last_y: 0, seen: 0 };
+    let ud = hook as *mut TouchHook as Obj;
+    // The object keeps the press when the finger leaves it, and drags neither scroll it nor become gestures.
+    let clear = stock!(api::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ());
+    clear(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    let add = stock!(api::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ());
+    add(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    let on = stock!(api::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ());
+    for code in [LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_PRESS_LOST, LV_EVENT_RELEASED] {
+        on(obj, on_touch_event, code, ud);
+    }
+    0
+}
+
+fn on_screen(x: i32, y: i32) -> (i16, i16) {
+    (x.clamp(0, api::SCREEN_WIDTH as i32 - 1) as i16, y.clamp(0, api::SCREEN_HEIGHT as i32 - 1) as i16)
+}
+
+/// The driver's newest sample: its place in the ring of five.
+fn newest_sample() -> u8 {
+    unsafe { core::ptr::read_volatile(api::TP_NEWEST as *const u8) }.min(4)
+}
+
+/// A sample as the panel reported it, if a finger was down.
+fn raw_touch(index: u8) -> Option<(i16, i16)> {
+    unsafe {
+        let sample = (api::TP_SAMPLES as *const u32).add(3 * index as usize);
+        let xy = core::ptr::read_volatile(sample); // x and y in one read: the interrupt can't split them
+        let pressed = core::ptr::read_volatile(sample.add(1)) & 0xFFFF;
+        (pressed != 0).then(|| on_screen((xy & 0xFFFF) as i32, (xy >> 16) as i32))
+    }
+}
+
+fn lv_touch() -> (i16, i16) {
+    let mut pt = [0i32; 2];
+    let indev = stock!(api::LV_INDEV_GET_ACT, fn() -> Obj)();
+    stock!(api::LV_INDEV_GET_POINT, fn(Obj, *mut [i32; 2]) -> ())(indev, &mut pt);
+    on_screen(pt[0], pt[1])
+}
+
+extern "C" fn on_touch_event(event: Obj) {
+    let hook = api_event_user_data(event) as *mut TouchHook;
+    if hook.is_null() {
+        return;
+    }
+    let h = unsafe { &mut *hook };
+    let Some(cb) = h.cb else { return };
+    let code = stock!(api::LV_EVENT_GET_CODE, fn(Obj) -> u32)(event) & 0xFF;
+    let state = match code {
+        LV_EVENT_PRESSED => api::TOUCH_DOWN,
+        LV_EVENT_PRESSING => api::TOUCH_MOVE,
+        LV_EVENT_RELEASED | LV_EVENT_PRESS_LOST => api::TOUCH_UP,
+        _ => return,
+    };
+    let newest = newest_sample();
+    match state {
+        api::TOUCH_DOWN => {
+            // no raw sample left: a tap that ended before LVGL got to it
+            let (x, y) = raw_touch(newest).unwrap_or_else(lv_touch);
+            (h.last_x, h.last_y) = (x, y);
+            h.emit(cb, state, x, y);
+        }
+        api::TOUCH_MOVE => {
+            // LVGL asks once per refresh, the panel reports more often: pass on what came in between. Read them
+            // before the app draws, and at most three: the interrupt soon overwrites the oldest.
+            let missed = ((newest + 5 - h.seen) % 5).clamp(1, 3);
+            let samples = [2, 1, 0].map(|back| if back < missed { raw_touch((newest + 5 - back) % 5) } else { None });
+            for (x, y) in samples.into_iter().flatten() {
+                h.emit(cb, state, x, y);
+            }
+        }
+        _ => h.emit(cb, state, h.last_x, h.last_y), // the finger is gone: where it was last seen
+    }
+    h.seen = newest;
+}
+
+impl TouchHook {
+    fn emit(&mut self, cb: TouchCb, state: u8, x: i16, y: i16) {
+        let sample = TouchSample { x, y, dx: x - self.last_x, dy: y - self.last_y, state, _pad: [0; 3] };
+        (self.last_x, self.last_y) = (x, y);
+        cb(&sample, self.user);
+    }
+}
+
+extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
+    if buf.is_null() || cap == 0 {
+        return -22;
+    }
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, MSG_IN_PATH, api::FS_O_READ) < 0 {
+        return 0;
+    }
+    let n = stock!(api::FS_READ, fn(*mut FsFile, *mut u8, usize) -> i32)(
+        &mut file,
+        buf,
+        cap.min(api::MSG_IN_MAX) as usize,
+    );
+    fs_close(&mut file);
+    // 0 bytes: the stub (BLE thread) has created the file but not written it yet. Leave it for the next poll.
+    if n > 0 {
+        fs_unlink(MSG_IN_PATH);
+    }
+    n
+}
+
+extern "C" fn api_msg_send(data: *const u8, len: u32) -> i32 {
+    if data.is_null() || len == 0 || len > api::MSG_OUT_MAX {
+        return -22;
+    }
+    fs_unlink(MSG_OUT_PATH);
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, MSG_OUT_PATH, api::FS_O_WRITE | api::FS_O_CREATE) < 0 {
+        return -5;
+    }
+    let n = fs_write(&mut file, unsafe { core::slice::from_raw_parts(data, len as usize) });
+    let rc = fs_sync(&mut file);
+    fs_close(&mut file);
+    if n == len as i32 && rc >= 0 { 0 } else { -5 }
+}
+
+extern "C" fn api_msg_stream(data: *const u8, len: u32) -> i32 {
+    const HEAD: usize = 15; // 11-byte frame header + "WP1M"
+    if data.is_null() || len == 0 || len > api::MSG_OUT_MAX {
+        return -22;
+    }
+    let session = unsafe { core::ptr::read_volatile(api::WEWEAR_SESSION as *const u32) };
+    if session == 0 {
+        return -107;
+    }
+    let (flags, stream) = unsafe {
+        (
+            core::ptr::read_volatile((session + 4) as *const u8),
+            core::ptr::read_volatile((session + 0x18) as *const u32),
+        )
+    };
+    if flags & 1 == 0 || stream == 0 {
+        return -107;
+    }
+    let n = len as usize;
+    let mut pkt = [0u8; HEAD + api::MSG_OUT_MAX as usize];
+    // F5 | len | c1 = FFFF | seq = 0 (unsolicited) | 1 | c2 = 90A5, all big-endian; then the poll reply's magic.
+    pkt[..HEAD].copy_from_slice(&[
+        0xF5, 0, (n + 4) as u8, 0xFF, 0xFF, 0, 0, 0, 1, 0x90, 0xA5, b'W', b'P', b'1', b'M',
+    ]);
+    pkt[HEAD..HEAD + n].copy_from_slice(unsafe { core::slice::from_raw_parts(data, n) });
+    let rc = stock!(api::BLE_SEND_DATA, fn(*const u8, u32) -> i32)(pkt.as_ptr(), (HEAD + n) as u32);
+    if rc == 0 { 0 } else { -5 }
+}
+
+/// `/NOR:/WP1Dnn.DAT` of the app that is running.
+fn store_path() -> Option<[u8; 18]> {
+    let ld = unsafe { ACTIVE_LOADER };
+    if ld.is_null() {
+        return None;
+    }
+    let slot = unsafe { (*ld).running_slot };
+    if slot as usize >= WP1_APP_SLOTS {
+        return None;
+    }
+    let mut p = *b"/NOR:/WP1D00.DAT\0\0";
+    p[10] = b'0' + slot / 10;
+    p[11] = b'0' + slot % 10;
+    Some(p)
+}
+
+extern "C" fn api_store_load(buf: *mut u8, cap: u32) -> i32 {
+    let Some(path) = store_path() else { return -22 };
+    if buf.is_null() || cap == 0 {
+        return -22;
+    }
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, &path, api::FS_O_READ) < 0 {
+        return 0;
+    }
+    let read = stock!(api::FS_READ, fn(*mut FsFile, *mut u8, usize) -> i32);
+    let mut n = 0;
+    while n < cap {
+        let got = read(&mut file, unsafe { buf.add(n as usize) }, (cap - n) as usize);
+        if got <= 0 {
+            break;
+        }
+        n += got as u32;
+    }
+    fs_close(&mut file);
+    n as i32
+}
+
+extern "C" fn api_store_save(data: *const u8, len: u32) -> i32 {
+    let Some(path) = store_path() else { return -22 };
+    if (data.is_null() && len != 0) || len > api::STORE_MAX {
+        return -22;
+    }
+    fs_unlink(&path);
+    if len == 0 {
+        return 0;
+    }
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, &path, api::FS_O_WRITE | api::FS_O_CREATE) < 0 {
+        return -5;
+    }
+    let n = fs_write(&mut file, unsafe { core::slice::from_raw_parts(data, len as usize) });
+    let rc = fs_sync(&mut file);
+    fs_close(&mut file);
+    if n == len as i32 && rc >= 0 { 0 } else { -5 }
 }
 
 #[used]
@@ -392,6 +672,15 @@ pub static API_TABLE: Wp1Api = Wp1Api {
     canvas_pixels: api_canvas_pixels,
     canvas_flush: api_canvas_flush,
     canvas_destroy: api_canvas_destroy,
+    touch_attach: api_touch_attach,
+    msg_poll: api_msg_poll,
+    msg_send: api_msg_send,
+    msg_stream: api_msg_stream,
+    store_load: api_store_load,
+    store_save: api_store_save,
+    canvas_flush_area: api_canvas_flush_area,
+    panel_set_color: api_panel_set_color,
+    firmware: api::FIRMWARE,
 };
 
 // --- Relocatable entry point (offset 0) ---
@@ -584,7 +873,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
         0,
         api::SCREEN_WIDTH as i32,
         api::SCREEN_HEIGHT as i32,
-        BG_DEEP,
+        BG_BLACK,
         0,
     );
     s.launcher_root = root;
@@ -592,96 +881,145 @@ fn build_launcher_ui(s: &mut LoaderState) {
         return;
     }
 
-    let (title_txt, title_col): (&[u8], u16) = if s.app_guard_tripped != 0 {
-        (b"APP CRASH GUARD\0", GUARD_RED)
+    let title_txt: &[u8] = if s.app_guard_tripped != 0 {
+        b"Safe Mode\0"
     } else {
-        (b"WP1 LOADER RAM\0", ACCENT_CYAN)
+        b"Apps\0"
     };
-    api_label_create(root, 12, 22, 386, 44, title_txt.as_ptr(), title_col, api::TEXT_ALIGN_CENTER);
+    api_label_create(root, 12, 26, 386, 44, title_txt.as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
 
-    // Live battery + slot count strip.
-    let mut bat = BatteryInfo { percent: 0, charging: 0, mv: 0 };
-    let _ = api_read_battery(&mut bat);
-    let mut count = 0u32;
-    for sl in &s.slots {
-        if sl.present {
+    // Count installed apps and clamp current page.
+    let mut present_slots = [0u8; WP1_APP_SLOTS];
+    let mut count = 0usize;
+    for idx in 0..WP1_APP_SLOTS {
+        if s.slots[idx].present {
+            present_slots[count] = idx as u8;
             count += 1;
         }
     }
-    let mut bw = BufWriter::new(&mut s.status_buf);
-    bw.str(b"BAT ");
-    bw.uint(bat.percent as u32);
-    bw.str(b"% ");
-    bw.uint(bat.mv as u32);
-    bw.str(b"mV  APPS ");
-    bw.uint(count);
-    bw.finish();
-    api_label_create(
-        root,
-        20,
-        74,
-        370,
-        38,
-        s.status_buf.as_ptr(),
-        TEXT_MUTED,
-        api::TEXT_ALIGN_CENTER,
-    );
-
-    // Render up to 4 clickable installed app rows (each 362x64).
-    let mut shown = 0usize;
-    let st_ptr = s as *mut LoaderState;
-    for idx in 0..WP1_APP_SLOTS {
-        if !s.slots[idx].present || shown >= 4 {
-            continue;
-        }
-        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
-        let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
-        let y = 122 + (shown as i32) * 74;
-        api_button_create(
-            root,
-            24,
-            y,
-            362,
-            64,
-            s.slots[idx].name.as_ptr(),
-            CARD_PANEL,
-            TEXT_WHITE,
-            on_app_row_click,
-            rc_ptr,
-        );
-        shown += 1;
+    let per_page = if count <= 5 { 5usize } else { 4usize };
+    let pages = if count == 0 { 1 } else { (count + per_page - 1) / per_page };
+    if s.page as usize >= pages {
+        s.page = (pages - 1) as u8;
     }
 
-    if shown == 0 {
+    // Render 5 clean monochrome rows (or 4 + Prev/Next when > 5 apps). Zero pill boxes, zero clutter.
+    let clear_flags = stock!(api::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ());
+    let start = (s.page as usize) * per_page;
+    let end = (start + per_page).min(count);
+    let st_ptr = s as *mut LoaderState;
+    let (row_start_y, row_stride, row_h, badge_sz) = if per_page == 5 {
+        (84, 78, 74, 52)
+    } else {
+        (92, 86, 82, 58)
+    };
+
+    for (shown, &slot_u8) in present_slots[start..end].iter().enumerate() {
+        let idx = slot_u8 as usize;
+        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: slot_u8 };
+        let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
+        let y = row_start_y + (shown as i32) * row_stride;
+
+        let row = api_panel_create(root, 20, y, 370, row_h, BG_BLACK, 0);
+        if row.is_null() {
+            continue;
+        }
+        clear_flags(row, LV_OBJ_FLAG_SCROLLABLE);
+        stock!(api::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ())(row, LV_OBJ_FLAG_CLICKABLE);
+        stock!(api::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ())(
+            row,
+            on_app_row_click,
+            LV_EVENT_CLICKED,
+            rc_ptr,
+        );
+
+        // Stock-style dark neutral circle icon on the left with centered white monogram.
+        let mut ch = s.slots[idx].name[0];
+        if ch >= b'a' && ch <= b'z' {
+            ch -= 32;
+        }
+        if ch < 0x21 || ch > 0x7E {
+            ch = b'A';
+        }
+        s.initials[shown] = [ch, 0];
+
+        let by = (row_h - badge_sz) / 2;
+        let badge = api_panel_create(row, 12, by, badge_sz, badge_sz, ICON_BG, (badge_sz / 2) as u16);
+        if !badge.is_null() {
+            clear_flags(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            let init_lbl = api_label_create(
+                badge,
+                0,
+                0,
+                badge_sz,
+                38,
+                s.initials[shown].as_ptr(),
+                TEXT_WHITE,
+                api::TEXT_ALIGN_CENTER,
+            );
+            if !init_lbl.is_null() {
+                clear_flags(init_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                stock!(api::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(init_lbl, LV_ALIGN_CENTER, 0, 0);
+            }
+        }
+
+        let name_lbl = api_label_create(
+            row,
+            84,
+            (row_h - 36) / 2,
+            274,
+            38,
+            s.slots[idx].name.as_ptr(),
+            TEXT_WHITE,
+            api::TEXT_ALIGN_LEFT,
+        );
+        if !name_lbl.is_null() {
+            clear_flags(name_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
+    }
+
+    if count == 0 {
         api_label_create(
             root,
             24,
-            180,
+            210,
             362,
-            80,
-            b"NO APPS IN /NOR:/\nWP1A00..15.BIN\0".as_ptr(),
+            84,
+            b"No apps\0".as_ptr(),
             TEXT_MUTED,
             api::TEXT_ALIGN_CENTER,
         );
+    } else if pages > 1 {
+        s.page_clicks[0] = PageClick { loader: st_ptr, delta: -1 };
+        s.page_clicks[1] = PageClick { loader: st_ptr, delta: 1 };
+        let prev_ptr = &mut s.page_clicks[0] as *mut PageClick as Obj;
+        let next_ptr = &mut s.page_clicks[1] as *mut PageClick as Obj;
+        if s.page > 0 {
+            api_button_create(root, 24, 452, 174, 40, b"Prev\0".as_ptr(), PILL_BG, TEXT_WHITE, on_page_click, prev_ptr);
+        }
+        if (s.page as usize) + 1 < pages {
+            api_button_create(root, 212, 452, 174, 40, b"Next\0".as_ptr(), PILL_BG, TEXT_WHITE, on_page_click, next_ptr);
+        }
     }
-
-    // Bottom quick motor buzz button so launcher hardware verification works even with 0 apps.
-    api_button_create(
-        root,
-        55,
-        420,
-        300,
-        60,
-        b"BUZZ MOTOR\0".as_ptr(),
-        BTN_AMBER,
-        TEXT_DARK,
-        on_launcher_buzz_click,
-        null_mut(),
-    );
 }
 
-extern "C" fn on_launcher_buzz_click(_event: Obj) {
-    let _ = api_motor_buzz(220, 0);
+extern "C" fn on_page_click(event: Obj) {
+    let pc_ptr = api_event_user_data(event) as *mut PageClick;
+    if pc_ptr.is_null() {
+        return;
+    }
+    let (loader_ptr, delta) = unsafe { ((*pc_ptr).loader, (*pc_ptr).delta) };
+    if loader_ptr.is_null() {
+        return;
+    }
+    let s = unsafe { &mut *loader_ptr };
+    if delta < 0 {
+        s.page = s.page.saturating_sub(1);
+    } else {
+        s.page = s.page.saturating_add(1);
+    }
+    build_launcher_ui(s);
+    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
 }
 
 extern "C" fn on_app_row_click(event: Obj) {
@@ -721,7 +1059,7 @@ unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8) {
         0,
         api::SCREEN_WIDTH as i32,
         api::SCREEN_HEIGHT as i32,
-        BG_DEEP,
+        BG_BLACK,
         0,
     );
     s.app_root = app_root;
@@ -760,6 +1098,9 @@ unsafe fn stop_running_app(s: &mut LoaderState) {
     s.app_entry = 0;
     s.app_ctx = null_mut();
     s.running_slot = 0xFF;
+    for hook in &mut s.touch {
+        hook.cb = None;
+    }
     api_set_hr_enabled(0);
 }
 
@@ -890,48 +1231,6 @@ fn fs_exists(path: &[u8]) -> bool {
         true
     } else {
         false
-    }
-}
-
-struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    pos: usize,
-}
-
-impl<'a> BufWriter<'a> {
-    fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-    fn byte(&mut self, b: u8) {
-        if self.pos + 1 < self.buf.len() {
-            self.buf[self.pos] = b;
-            self.pos += 1;
-        }
-    }
-    fn str(&mut self, s: &[u8]) {
-        for &b in s {
-            self.byte(b);
-        }
-    }
-    fn uint(&mut self, mut v: u32) {
-        let mut tmp = [0u8; 10];
-        let mut n = 0;
-        if v == 0 {
-            self.byte(b'0');
-            return;
-        }
-        while v > 0 && n < tmp.len() {
-            tmp[n] = b'0' + (v % 10) as u8;
-            v /= 10;
-            n += 1;
-        }
-        while n > 0 {
-            n -= 1;
-            self.byte(tmp[n]);
-        }
-    }
-    fn finish(&mut self) {
-        self.buf[self.pos] = 0;
     }
 }
 

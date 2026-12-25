@@ -28,12 +28,11 @@ static ALLOC_TAG: [u8; 10] = *b"wp1_state\0";
 pub(crate) const LOADER_PATH: *const u8 = b"/NOR:/WP1LOAD.BIN\0".as_ptr();
 pub(crate) const GUARD_PATH: *const u8 = b"/NOR:/WP1BOOT.FLG\0".as_ptr();
 
-// RGB565 palette for minimal XIP safe-mode fallback & applist button.
-const BG_SLATE: u16 = 0x10C4;    // #101824
-const CARD_NAVY: u16 = 0x1947;   // #182838
-const ACCENT_MINT: u16 = 0x5F17; // #5CE1B8
-const GUARD_RED: u16 = 0xE228;   // #E04440
-const TEXT_MUTED: u16 = 0x9CF3;
+// Strict monochrome RGB565 palette matching stock CMF Watch Pro 1 app list (zero colour).
+const BG_BLACK: u16 = 0x0000;
+const ROW_BG: u16 = 0x2104;      // #202020 pure neutral dark grey
+const ACCENT: u16 = 0xFFFF;      // #FFFFFF pure white
+const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
 const LV_ALIGN_CENTER: u8 = 9;
 const LV_TEXT_ALIGN_CENTER: u8 = 2;
@@ -176,9 +175,9 @@ unsafe fn attach_applist_pill(view_id: u16) {
     }
     stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(btn, 55, 428);
     stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(btn, 300, 58);
-    local_style(btn, LV_STYLE_BG_COLOR, CARD_NAVY as u32);
+    local_style(btn, LV_STYLE_BG_COLOR, ROW_BG as u32);
     local_style(btn, LV_STYLE_BG_OPA, 0xFF);
-    local_style(btn, LV_STYLE_RADIUS, 24);
+    local_style(btn, LV_STYLE_RADIUS, 29);
     stock!(symbols::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ())(btn, LV_OBJ_FLAG_CLICKABLE);
     stock!(symbols::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ())(
         btn,
@@ -191,8 +190,8 @@ unsafe fn attach_applist_pill(view_id: u16) {
     if !lbl.is_null() {
         let stock_text_style = unsafe { applist_data.add(0x4F4) } as *const u32;
         stock!(symbols::LV_OBJ_ADD_STYLE, fn(Obj, *const u32, u32) -> ())(lbl, stock_text_style, 0);
-        local_style(lbl, LV_STYLE_TEXT_COLOR, ACCENT_MINT as u32);
-        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(lbl, b"WP1 APPS\0".as_ptr());
+        local_style(lbl, LV_STYLE_TEXT_COLOR, ACCENT as u32);
+        stock!(symbols::LV_LABEL_SET_TEXT, fn(Obj, *const u8) -> ())(lbl, b"Apps\0".as_ptr());
         stock!(symbols::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(lbl, LV_ALIGN_CENTER, 0, 0);
     }
 }
@@ -529,9 +528,9 @@ unsafe fn layout_fallback(
     }
 
     let (header_text, title_color): (*const u8, u16) = match s.mode {
-        MODE_CRASH_GUARD => (b"CRASH GUARD SAFE\0".as_ptr(), GUARD_RED),
-        MODE_FALLBACK_BAD => (b"LOADER CRC/ERR\0".as_ptr(), ACCENT_MINT),
-        _ => (b"WP1 SAFE MODE\0".as_ptr(), ACCENT_MINT),
+        MODE_CRASH_GUARD => (b"CRASH GUARD SAFE\0".as_ptr(), ACCENT),
+        MODE_FALLBACK_BAD => (b"LOADER CRC/ERR\0".as_ptr(), ACCENT),
+        _ => (b"WP1 SAFE MODE\0".as_ptr(), ACCENT),
     };
 
     let font_rc = stock!(symbols::LVGL_BITMAP_FONT_OPEN, fn(*mut u32, u32) -> i32)(
@@ -564,7 +563,7 @@ unsafe fn layout_fallback(
         symbols::SCREEN_HEIGHT as i32,
     );
     stock!(symbols::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(root, LV_ALIGN_CENTER, 0, 0);
-    local_style(root, LV_STYLE_BG_COLOR, BG_SLATE as u32);
+    local_style(root, LV_STYLE_BG_COLOR, BG_BLACK as u32);
     local_style(root, LV_STYLE_BG_OPA, 0xFF);
 
     let labels: [(i32, u16, *const u8); 2] = [
