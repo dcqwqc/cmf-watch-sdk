@@ -60,6 +60,13 @@ def cmd_order(args):
 WP1_ADDRESS_FILE = "~/.config/wp1/address"
 
 
+def _host_port(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    if not host or not port.isdigit():
+        raise argparse.ArgumentTypeError("expected HOST:PORT")
+    return host, int(port)
+
+
 def _wp1_address() -> str:
     path = Path(WP1_ADDRESS_FILE).expanduser()
     if not path.is_file():
@@ -670,7 +677,10 @@ def parser():
             sub.add_argument("--stock-ota", type=Path)
             sub.add_argument("--version-code", type=lambda v: int(v, 0), default=0x100FF)
         else:
-            sub.add_argument("--address", help=f"BLE MAC/UUID of the WP1 running wp1-stub v3 (default: {WP1_ADDRESS_FILE})")
+            where = sub.add_mutually_exclusive_group()
+            where.add_argument("--address", help=f"BLE MAC/UUID of the WP1 running wp1-stub v3 (default: {WP1_ADDRESS_FILE})")
+            where.add_argument("--bridge", type=_host_port, metavar="HOST:PORT",
+                               help="reach the watch through the phone's Watch Bridge app (usually an SSH forward)")
         if name == "push":
             sub.add_argument("package", type=Path)
             sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
@@ -703,10 +713,13 @@ def cmd_wp1_ble(args):
         print(json.dumps(report, indent=2))
         return
 
-    address = args.address or _wp1_address()
+    if args.bridge:
+        transport = blegatt.gatt_over_bridge(*args.bridge)
+    else:
+        transport = blegatt.gatt_over_ble(args.address or _wp1_address(), name="CMF Watch Pro")
 
     async def run():
-        async with blegatt.gatt_over_ble(address, name="CMF Watch Pro") as gatt:
+        async with transport as gatt:
             client = wp1.Wp1BleClient(gatt)
             await client.attach()
             if args.action == "info":
