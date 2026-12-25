@@ -173,11 +173,11 @@ unsafe fn attach_applist_pill(view_id: u16) {
     if btn.is_null() {
         return;
     }
-    stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(btn, 55, 428);
-    stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(btn, 300, 58);
+    stock!(symbols::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(btn, 105, 424);
+    stock!(symbols::LV_OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(btn, 200, 52);
     local_style(btn, LV_STYLE_BG_COLOR, ROW_BG as u32);
     local_style(btn, LV_STYLE_BG_OPA, 0xFF);
-    local_style(btn, LV_STYLE_RADIUS, 29);
+    local_style(btn, LV_STYLE_RADIUS, 26);
     stock!(symbols::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ())(btn, LV_OBJ_FLAG_CLICKABLE);
     stock!(symbols::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ())(
         btn,

@@ -32,7 +32,6 @@ static MSG_OUT_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 // Strict monochrome OLED palette matching stock CMF Watch Pro 1 app list (zero colour, zero blue tint).
 const BG_BLACK: u16 = 0x0000;    // #000000 true OLED black
 const ICON_BG: u16 = 0x2104;     // #202020 pure neutral dark grey circle (R=4, G=8, B=4)
-const PILL_BG: u16 = 0x18C3;     // #181818 subtle neutral grey for pagination pill
 const TEXT_WHITE: u16 = 0xFFFF;  // #FFFFFF pure white
 const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
@@ -79,12 +78,6 @@ struct RowClick {
 }
 
 #[repr(C)]
-struct PageClick {
-    loader: *mut LoaderState,
-    delta: i8,
-}
-
-#[repr(C)]
 struct TouchHook {
     cb: Option<TouchCb>,
     user: Obj,
@@ -98,7 +91,6 @@ struct LoaderState {
     view_id: u16,
     running_slot: u8,
     app_guard_tripped: u8,
-    page: u8,
     scr: Obj,
     launcher_root: Obj,
     app_root: Obj,
@@ -108,9 +100,8 @@ struct LoaderState {
     font_open: u32,
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
-    row_clicks: [RowClick; 5],
-    page_clicks: [PageClick; 2],
-    initials: [[u8; 2]; 5],
+    row_clicks: [RowClick; WP1_APP_SLOTS],
+    initials: [[u8; 2]; WP1_APP_SLOTS],
     touch: [TouchHook; TOUCH_HOOKS],
 }
 
@@ -886,41 +877,29 @@ fn build_launcher_ui(s: &mut LoaderState) {
     } else {
         b"Apps\0"
     };
-    api_label_create(root, 12, 26, 386, 44, title_txt.as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
-
-    // Count installed apps and clamp current page.
-    let mut present_slots = [0u8; WP1_APP_SLOTS];
-    let mut count = 0usize;
-    for idx in 0..WP1_APP_SLOTS {
-        if s.slots[idx].present {
-            present_slots[count] = idx as u8;
-            count += 1;
-        }
-    }
-    let per_page = if count <= 5 { 5usize } else { 4usize };
-    let pages = if count == 0 { 1 } else { (count + per_page - 1) / per_page };
-    if s.page as usize >= pages {
-        s.page = (pages - 1) as u8;
-    }
-
-    // Render 5 clean monochrome rows (or 4 + Prev/Next when > 5 apps). Zero pill boxes, zero clutter.
     let clear_flags = stock!(api::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ());
-    let start = (s.page as usize) * per_page;
-    let end = (start + per_page).min(count);
+
+    // Corner-safe title inside x=78..332 (scrolls naturally with the list like stock WP1 menus).
+    let title_lbl = api_label_create(root, 78, 26, 254, 44, title_txt.as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
+    if !title_lbl.is_null() {
+        clear_flags(title_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    }
+
+    // One continuous stock-exact vertical scrollable list covering all 16 slots (zero pagination!).
+    // `root` retains LV_OBJ_FLAG_SCROLLABLE; every row clears SCROLLABLE so drags bubble straight to `root`.
+    let mut count = 0usize;
     let st_ptr = s as *mut LoaderState;
-    let (row_start_y, row_stride, row_h, badge_sz) = if per_page == 5 {
-        (84, 78, 74, 52)
-    } else {
-        (92, 86, 82, 58)
-    };
-
-    for (shown, &slot_u8) in present_slots[start..end].iter().enumerate() {
-        let idx = slot_u8 as usize;
-        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: slot_u8 };
+    for idx in 0..WP1_APP_SLOTS {
+        if !s.slots[idx].present {
+            continue;
+        }
+        let shown = count;
+        count += 1;
+        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
         let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
-        let y = row_start_y + (shown as i32) * row_stride;
+        let y = 84 + (shown as i32) * 92;
 
-        let row = api_panel_create(root, 20, y, 370, row_h, BG_BLACK, 0);
+        let row = api_panel_create(root, 14, y, 382, 86, BG_BLACK, 0);
         if row.is_null() {
             continue;
         }
@@ -933,7 +912,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
             rc_ptr,
         );
 
-        // Stock-style dark neutral circle icon on the left with centered white monogram.
+        // Stock-style 66x66 neutral dark-grey circular icon + centered white monogram.
         let mut ch = s.slots[idx].name[0];
         if ch >= b'a' && ch <= b'z' {
             ch -= 32;
@@ -943,15 +922,14 @@ fn build_launcher_ui(s: &mut LoaderState) {
         }
         s.initials[shown] = [ch, 0];
 
-        let by = (row_h - badge_sz) / 2;
-        let badge = api_panel_create(row, 12, by, badge_sz, badge_sz, ICON_BG, (badge_sz / 2) as u16);
+        let badge = api_panel_create(row, 14, 10, 66, 66, ICON_BG, 33);
         if !badge.is_null() {
             clear_flags(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
             let init_lbl = api_label_create(
                 badge,
                 0,
                 0,
-                badge_sz,
+                66,
                 38,
                 s.initials[shown].as_ptr(),
                 TEXT_WHITE,
@@ -965,8 +943,8 @@ fn build_launcher_ui(s: &mut LoaderState) {
 
         let name_lbl = api_label_create(
             row,
-            84,
-            (row_h - 36) / 2,
+            98,
+            25,
             274,
             38,
             s.slots[idx].name.as_ptr(),
@@ -989,37 +967,14 @@ fn build_launcher_ui(s: &mut LoaderState) {
             TEXT_MUTED,
             api::TEXT_ALIGN_CENTER,
         );
-    } else if pages > 1 {
-        s.page_clicks[0] = PageClick { loader: st_ptr, delta: -1 };
-        s.page_clicks[1] = PageClick { loader: st_ptr, delta: 1 };
-        let prev_ptr = &mut s.page_clicks[0] as *mut PageClick as Obj;
-        let next_ptr = &mut s.page_clicks[1] as *mut PageClick as Obj;
-        if s.page > 0 {
-            api_button_create(root, 24, 452, 174, 40, b"Prev\0".as_ptr(), PILL_BG, TEXT_WHITE, on_page_click, prev_ptr);
-        }
-        if (s.page as usize) + 1 < pages {
-            api_button_create(root, 212, 452, 174, 40, b"Next\0".as_ptr(), PILL_BG, TEXT_WHITE, on_page_click, next_ptr);
-        }
-    }
-}
-
-extern "C" fn on_page_click(event: Obj) {
-    let pc_ptr = api_event_user_data(event) as *mut PageClick;
-    if pc_ptr.is_null() {
-        return;
-    }
-    let (loader_ptr, delta) = unsafe { ((*pc_ptr).loader, (*pc_ptr).delta) };
-    if loader_ptr.is_null() {
-        return;
-    }
-    let s = unsafe { &mut *loader_ptr };
-    if delta < 0 {
-        s.page = s.page.saturating_sub(1);
     } else {
-        s.page = s.page.saturating_add(1);
+        // Bottom scroll clearance spacer so the last row scrolls cleanly above the rounded bottom bezel.
+        let pad_y = 84 + (count as i32) * 92;
+        let spacer = api_panel_create(root, 0, pad_y, 10, 84, BG_BLACK, 0);
+        if !spacer.is_null() {
+            clear_flags(spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
     }
-    build_launcher_ui(s);
-    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
 }
 
 extern "C" fn on_app_row_click(event: Obj) {
