@@ -9,5 +9,6 @@ __pycache__/
 /sdk/target/
 /fw/target/
 .superpowers/
+tools/.watch_state.json
 
 /tests/probes/storage/target/

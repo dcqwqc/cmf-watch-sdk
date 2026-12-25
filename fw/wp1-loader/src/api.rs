@@ -1,4 +1,4 @@
-//! Hardware & UI ABI (v1.1) exposed by `wp1-loader` to standalone installable WP1 apps.
+//! Hardware & UI ABI (v1.4) exposed by `wp1-loader` to standalone installable WP1 apps.
 //! Standalone apps link against `ORIGIN = 0` and consume only `&Wp1Api` — zero stock firmware addresses.
 #![allow(dead_code)]
 
@@ -8,7 +8,8 @@ pub type Obj = *mut c_void;
 
 pub const WP1_LOADER_MAGIC: [u8; 4] = *b"WP1L";
 pub const WP1_ABI_MAJOR: u16 = 1;
-pub const WP1_ABI_MINOR: u16 = 2;
+pub const WP1_ABI_MINOR: u16 = 5;
+pub const FIRMWARE: [u8; 4] = [11, 0, 0, 57];
 
 pub const SCREEN_WIDTH: u16 = 410;
 pub const SCREEN_HEIGHT: u16 = 502;
@@ -32,15 +33,29 @@ pub const LV_DISP_GET_SCR_ACT: u32 = 0x100B_BAC9;
 pub const LV_OBJ_CREATE: u32 = 0x100B_D6AD;
 pub const LV_OBJ_DEL: u32 = 0x1013_8D67;
 pub const LV_OBJ_INVALIDATE: u32 = 0x1013_7AD1;
+/// `(obj, area)`: four i32, screen pixels, the last column and row included.
+pub const LV_OBJ_INVALIDATE_AREA: u32 = 0x1013_7AA5;
+/// `lv_obj_t.coords`, the same four i32.
+pub const LV_OBJ_COORDS: usize = 0x14;
 pub const LV_IMG_CREATE: u32 = 0x100C_CCF1;
 pub const LV_IMG_SET_SRC: u32 = 0x100C_CD09;
 pub const LV_OBJ_ADD_FLAG: u32 = 0x1013_6E77;
+pub const LV_OBJ_CLEAR_FLAG: u32 = 0x1013_6EDB;
 pub const LV_OBJ_SET_POS: u32 = 0x1013_7787;
 pub const LV_OBJ_SET_SIZE: u32 = 0x1013_77FD;
 pub const LV_OBJ_ALIGN: u32 = 0x1013_7855;
 pub const LV_OBJ_ADD_STYLE: u32 = 0x100B_F175;
 pub const LV_OBJ_ADD_EVENT_CB: u32 = 0x100B_BD91;
 pub const LV_EVENT_GET_USER_DATA: u32 = 0x1013_6451;
+pub const LV_EVENT_GET_CODE: u32 = 0x1013_6449;
+pub const LV_INDEV_GET_ACT: u32 = 0x100B_C1A5;
+/// Writes `lv_point_t` as two **i32** (this build has `LV_USE_LARGE_COORD`), not two i16.
+pub const LV_INDEV_GET_POINT: u32 = 0x1013_6767;
+/// The touch driver's last five samples as the panel reported them: 12-byte `{ u16 x, y, pressed, .. }`, then the
+/// newest one's index. The driver writes it from the touch interrupt. What LVGL gets instead is a position
+/// extrapolated to "now", which runs ahead of the finger and jumps back (good for scrolling, not for drawing).
+pub const TP_SAMPLES: u32 = 0x1802_C800;
+pub const TP_NEWEST: u32 = TP_SAMPLES + 0x54;
 pub const LV_OBJ_SET_LOCAL_STYLE_PROP: u32 = 0x100B_F515;
 pub const LV_LABEL_CREATE: u32 = 0x100C_D531;
 pub const LV_LABEL_SET_TEXT: u32 = 0x100C_DCBD;
@@ -60,6 +75,11 @@ pub const APP_MEM_MALLOC: u32 = 0x1013_DE53;
 pub const APP_MEM_FREE: u32 = 0x1013_DE57;
 pub const UI_MEM_RES_ALLOC: u32 = 0x1010_EBD5;
 pub const UI_MEM_RES_FREE: u32 = 0x1010_EC01;
+/// `RES` RAM is PSRAM behind a write-back cache with 32-byte lines (`0x18..`; uncached alias `0x1C..`). The display
+/// engine reads PSRAM itself, so pixels the CPU wrote have to be cleaned out first: `(addr, size)`, then the wait.
+/// Both take the cache mutex: UI thread only. The emulator has no cache and shows no difference.
+pub const MEM_DCACHE_CLEAN: u32 = 0x1013_2173;
+pub const MEM_DCACHE_SYNC: u32 = 0x100A_2FE5;
 pub const FONT_PATH_32: u32 = 0x1015_B604;
 
 pub const FS_OPEN: u32 = 0x100A_5F15;
@@ -82,6 +102,36 @@ pub const MOTOR_VIBRATE: u32 = 0x100A_012D;
 pub const POWER_GET_CHARGE_STATUS: u32 = 0x1013_E5DD;
 pub const POWER_GET_BAT_VOL_UV: u32 = 0x1013_E5E3;
 pub const POWER_GET_BAT_CAPACITY: u32 = 0x1013_E5D7;
+
+/// `wewear` BLE session: `*(u32*)WEWEAR_SESSION` -> `{ +0x04 bit0 = connected, +0x18 = stream handle }`.
+pub const WEWEAR_SESSION: u32 = 0x1802_7EF4;
+pub const BLE_SEND_DATA: u32 = 0x1008_8F29;
+
+/// Mailbox payload limits (`0x90A5`): host -> watch writes up to 240 B, a host poll returns up to 60 B.
+pub const MSG_IN_MAX: u32 = 240;
+pub const MSG_OUT_MAX: u32 = 60;
+
+/// The most `store_save` takes.
+pub const STORE_MAX: u32 = 0x1_0000;
+
+pub const TOUCH_UP: u8 = 0;
+pub const TOUCH_DOWN: u8 = 1;
+pub const TOUCH_MOVE: u8 = 2;
+
+/// One raw touch sample. `x`/`y` are screen pixels (`0..410`, `0..502`); `dx`/`dy` are the change since the
+/// previous sample of the same press (0 on `TOUCH_DOWN`). `TOUCH_MOVE` repeats while a finger rests in place.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct TouchSample {
+    pub x: i16,
+    pub y: i16,
+    pub dx: i16,
+    pub dy: i16,
+    pub state: u8,
+    pub _pad: [u8; 3],
+}
+
+pub type TouchCb = extern "C" fn(*const TouchSample, Obj);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -150,4 +200,30 @@ pub struct Wp1Api {
     pub canvas_pixels: extern "C" fn(Obj) -> *mut u16,
     pub canvas_flush: extern "C" fn(Obj),
     pub canvas_destroy: extern "C" fn(Obj),
+    // ABI 1.3: raw touch on a `panel_create` object, delivered as (sample, user_data). Up to 4 per app;
+    // the loader drops them when the app stops. Returns 0, -22 (bad argument) or -12 (no slot left).
+    pub touch_attach: extern "C" fn(Obj, TouchCb, Obj) -> i32,
+    // ABI 1.3: BLE mailbox (0x90A5).
+    /// Takes the host's message out of `/NOR:/WP1MSG.IN`: its length, or 0 when there is none.
+    /// Consuming one unlinks the file (a flash write); an empty poll only looks the name up.
+    pub msg_poll: extern "C" fn(*mut u8, u32) -> i32,
+    /// Stores 1..=60 bytes in `/NOR:/WP1MSG.OUT` until the host polls. Every call programs NOR (0.2-0.7 s on
+    /// hardware, on the UI thread): for state that has to outlive the connection, never per frame.
+    pub msg_send: extern "C" fn(*const u8, u32) -> i32,
+    /// Sends 1..=60 bytes to the connected host at once as a 0x90A5 notification ("WP1M" + data, seq 0),
+    /// without touching flash. Returns 0, -107 when no host is connected, -22 or -5.
+    pub msg_stream: extern "C" fn(*const u8, u32) -> i32,
+    // ABI 1.4: one file per app slot, gone only when it is overwritten.
+    /// Reads what this slot saved last: the bytes read, or 0 when there is nothing.
+    pub store_load: extern "C" fn(*mut u8, u32) -> i32,
+    /// Replaces it (up to `STORE_MAX` bytes; 0 bytes delete it). Programs NOR on the UI thread: once when the app closes,
+    /// not while it runs. A reset in the middle leaves a short file, so check what `store_load` returns.
+    pub store_save: extern "C" fn(*const u8, u32) -> i32,
+    /// `canvas_flush` for one part of the canvas (x, y, w, h). A small part is on screen sooner, and touches are read
+    /// once per refresh.
+    pub canvas_flush_area: extern "C" fn(Obj, i32, i32, i32, i32),
+    /// Another colour for a `panel_create` object.
+    pub panel_set_color: extern "C" fn(Obj, u16),
+    /// Stock firmware version `[11, 0, 0, 57]` (ABI 1.5).
+    pub firmware: [u8; 4],
 }
