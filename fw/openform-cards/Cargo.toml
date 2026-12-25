@@ -1,0 +1,15 @@
+[package]
+name = "openform-cards"
+description = "Openform surface packets on CMF Watch Pro 1: decoder, renderer and deck (library) plus the watch app"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "openform-cards"
+test = false
+bench = false

@@ -169,7 +169,7 @@ fn join(c: [i32; 3]) -> u16 {
     (c[0] << 11 | c[1] << 5 | c[2]) as u16
 }
 
-fn lerp(from: u16, to: u16, k: i32) -> u16 {
+pub fn lerp(from: u16, to: u16, k: i32) -> u16 {
     let (a, b) = (split(from), split(to));
     join(core::array::from_fn(|i| a[i] + ((b[i] - a[i]) * k + 128 >> 8)))
 }

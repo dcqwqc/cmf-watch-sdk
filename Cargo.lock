@@ -33,6 +33,10 @@ name = "openform-canvas"
 version = "0.1.0"
 
 [[package]]
+name = "openform-cards"
+version = "0.1.0"
+
+[[package]]
 name = "wp1-blank-os"
 version = "0.1.0"
 
