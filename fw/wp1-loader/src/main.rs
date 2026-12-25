@@ -1,22 +1,26 @@
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
 
 //! Relocatable NOR multi-app launcher & runtime for CMF Watch Pro 1 (D395 / `11.0.0.57`).
 //!
 //! - Scans `/NOR:/WP1A00.BIN` .. `/NOR:/WP1A15.BIN` for valid `WP2A` `KIND_APP` packages.
 //! - Renders a native LVGL 410x502 launcher showing live battery % + clickable installed app rows.
 //! - Tapping an app row arms an app-level Crash Guard (`/NOR:/WP1APP.FLG`), relocates the app into
-//!   `ui_mem` `RES` RAM (`0x180F4800+`), passes `&API_TABLE` (`WP1L` ABI 1.4) so apps need zero
+//!   `ui_mem` `RES` RAM (`0x180F4800+`), passes `&API_TABLE` (`WP1L` ABI 1.5) so apps need zero
 //!   stock firmware addresses, and runs it live.
 //! - Side button while an app runs cleanly tears down the app, frees `RES` RAM, and returns to the
 //!   launcher; side button on the launcher pops back to the stock watch UI.
 
 mod api;
+#[cfg(test)]
+mod tests;
 
 use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, TouchCb, TouchSample, Wp1Api, WP1_APP_SLOTS};
+#[cfg(not(test))]
 use core::arch::asm;
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
+#[cfg(not(test))]
 use core::panic::PanicInfo;
 use core::ptr::{null_mut, write_bytes};
 use wp2_core::pkg::{self, HEADER_SIZE, KIND_APP};
@@ -26,6 +30,7 @@ type FsFile = [u8; 0x2C];
 static ALLOC_TAG: [u8; 10] = *b"wp1_ld_ui\0";
 static APP_ALLOC_TAG: [u8; 10] = *b"wp1_app_s\0";
 static APP_GUARD_PATH: &[u8] = b"/NOR:/WP1APP.FLG\0";
+static LEFT_PATH: &[u8] = b"/NOR:/WP1LEFT.FLG\0";
 static MSG_IN_PATH: &[u8] = b"/NOR:/WP1MSG.IN\0";
 static MSG_OUT_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 
@@ -38,6 +43,11 @@ const BTN_AMBER: u16 = 0xFCC0;   // #FF9800
 const TEXT_WHITE: u16 = 0xFFFF;
 const TEXT_MUTED: u16 = 0x9CF3;
 const TEXT_DARK: u16 = 0x0841;
+
+const AUTOSTART: &[u8] = b"Openform\0";
+const SETTLED_MS: u32 = 10_000;
+const LEFT_MS: u32 = 10_000;
+const IN_PLACE_MAX: usize = 256;
 
 const LV_ALIGN_CENTER: u8 = 9;
 const LV_EVENT_PRESSED: u32 = 1;
@@ -60,9 +70,17 @@ const LV_STYLE_TEXT_ALIGN: u32 = 0x145D;
 
 macro_rules! stock {
     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
-        unsafe { transmute::<usize, extern "C" fn($($t),*) -> $r>($addr as usize) }
+        unsafe { transmute::<usize, extern "C" fn($($t),*) -> $r>(stock_address($addr)) }
     };
 }
+
+#[cfg(not(test))]
+fn stock_address(addr: u32) -> usize {
+    addr as usize
+}
+
+#[cfg(test)]
+use tests::stock_address;
 
 /// Active loader pointer used only by `Wp1Api` UI callbacks while a loader view is mounted.
 /// Lives in `.data` (relocated into writable `RES` RAM!).
@@ -101,6 +119,7 @@ struct LoaderState {
     app_block: *mut u8,
     app_entry: u32,
     app_ctx: *mut c_void,
+    guard_timer: Obj,
     font_open: u32,
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
@@ -621,12 +640,25 @@ extern "C" fn api_store_load(buf: *mut u8, cap: u32) -> i32 {
     n as i32
 }
 
+fn holds_exactly(path: &[u8], len: usize) -> bool {
+    let mut old = [0u8; IN_PLACE_MAX + 1];
+    let mut file: FsFile = [0; 0x2C];
+    if len > IN_PLACE_MAX || fs_open(&mut file, path, api::FS_O_READ) < 0 {
+        return false;
+    }
+    let same = fs_read_exact(&mut file, &mut old[..len]) && !fs_read_exact(&mut file, &mut old[len..len + 1]);
+    fs_close(&mut file);
+    same
+}
+
 extern "C" fn api_store_save(data: *const u8, len: u32) -> i32 {
     let Some(path) = store_path() else { return -22 };
     if (data.is_null() && len != 0) || len > api::STORE_MAX {
         return -22;
     }
-    fs_unlink(&path);
+    if len == 0 || !holds_exactly(&path, len as usize) {
+        fs_unlink(&path);
+    }
     if len == 0 {
         return 0;
     }
@@ -675,6 +707,7 @@ pub static API_TABLE: Wp1Api = Wp1Api {
     store_save: api_store_save,
     canvas_flush_area: api_canvas_flush_area,
     panel_set_color: api_panel_set_color,
+    firmware: api::FIRMWARE,
 };
 
 // --- Relocatable entry point (offset 0) ---
@@ -740,11 +773,59 @@ unsafe fn layout_loader(
     s.font_open = (font_rc == 0) as u32;
 
     scan_app_slots(s);
-    build_launcher_ui(s);
+    let crashed = fs_exists(APP_GUARD_PATH);
+    if crashed {
+        fs_unlink(APP_GUARD_PATH);
+        s.app_guard_tripped = 1;
+    }
+    let left = take_left_mark();
+    let slot = if crashed || left { None } else { autostart_slot(s) };
+    if slot.is_none_or(|slot| !unsafe { launch_app_slot(s, slot, true) }) {
+        build_launcher_ui(s);
+    }
     stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(view_id);
     // Clear stub boot Crash Guard only after UI + BLE channel initialization has completed.
     clear_boot_guard();
     0
+}
+
+fn autostart_slot(s: &LoaderState) -> Option<u8> {
+    s.slots.iter().find(|slot| slot.present && slot.name.starts_with(AUTOSTART)).map(|slot| slot.slot)
+}
+
+extern "C" fn on_nothing(_timer: Obj) {}
+
+fn now_ms() -> Option<u32> {
+    let timer = api_timer_create(on_nothing, u32::MAX, null_mut());
+    if timer.is_null() {
+        return None;
+    }
+    let now = unsafe { *(timer as *const u32).add(1) };
+    api_timer_del(timer);
+    Some(now)
+}
+
+fn leave_mark() {
+    let Some(now) = now_ms() else { return };
+    let mut file: FsFile = [0; 0x2C];
+    fs_unlink(LEFT_PATH);
+    if fs_open(&mut file, LEFT_PATH, api::FS_O_WRITE | api::FS_O_CREATE) >= 0 {
+        let _ = fs_write(&mut file, &now.to_le_bytes());
+        let _ = fs_sync(&mut file);
+        fs_close(&mut file);
+    }
+}
+
+fn take_left_mark() -> bool {
+    let mut file: FsFile = [0; 0x2C];
+    if fs_open(&mut file, LEFT_PATH, api::FS_O_READ) < 0 {
+        return false;
+    }
+    let mut stamp = [0u8; 4];
+    let whole = fs_read_exact(&mut file, &mut stamp);
+    fs_close(&mut file);
+    fs_unlink(LEFT_PATH);
+    whole && now_ms().is_some_and(|now| now.wrapping_sub(u32::from_le_bytes(stamp)) < LEFT_MS)
 }
 
 fn clear_boot_guard() {
@@ -771,7 +852,11 @@ unsafe fn delete_loader(ctx_slot: *mut *mut c_void) {
     unsafe { *ctx_slot = null_mut() };
     let s = unsafe { &mut *st };
 
+    let left = s.running_slot != 0xFF && autostart_slot(s) == Some(s.running_slot);
     unsafe { stop_running_app(s) };
+    if left {
+        leave_mark();
+    }
     if !s.launcher_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
         s.launcher_root = null_mut();
@@ -800,8 +885,7 @@ unsafe fn handle_key(msg_data: *mut u8, ctx_slot: *mut *mut c_void) -> i32 {
     let key = msg_data as usize as u32;
 
     if s.running_slot != 0xFF && !s.app_block.is_null() {
-        let entry: AppMain =
-            unsafe { transmute(((s.app_block as u32 + s.app_entry) | 1) as usize) };
+        let entry = app_main(s.app_block, s.app_entry);
         let consumed = entry(&API_TABLE, s.app_root, api::MSG_VIEW_KEY, msg_data, &mut s.app_ctx);
         if consumed != 0 {
             return 0;
@@ -976,21 +1060,29 @@ extern "C" fn on_app_row_click(event: Obj) {
     if loader_ptr.is_null() {
         return;
     }
-    unsafe { launch_app_slot(&mut *loader_ptr, slot) };
+    let s = unsafe { &mut *loader_ptr };
+    unsafe { launch_app_slot(s, slot, false) };
+    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
 }
 
-unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8) {
-    // App-level Crash Guard: if stale /NOR:/WP1APP.FLG exists, refuse launch and surface red alert.
-    if fs_exists(APP_GUARD_PATH) {
-        fs_unlink(APP_GUARD_PATH);
-        s.app_guard_tripped = 1;
-        build_launcher_ui(s);
-        stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
-        return;
-    }
+#[cfg(not(test))]
+fn app_main(block: *mut u8, entry: u32) -> AppMain {
+    unsafe { transmute(((block as u32 + entry) | 1) as usize) }
+}
 
+#[cfg(test)]
+use tests::app_main;
+
+unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8, needs_guard: bool) -> bool {
+    let armed = arm_app_guard();
+    if needs_guard && !armed {
+        fs_unlink(APP_GUARD_PATH);
+        return false;
+    }
+    clear_boot_guard();
     let Ok((block, entry_off)) = load_app_ram(slot) else {
-        return;
+        fs_unlink(APP_GUARD_PATH);
+        return false;
     };
 
     if !s.launcher_root.is_null() {
@@ -1014,26 +1106,34 @@ unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8) {
     s.running_slot = slot;
     s.app_guard_tripped = 0;
 
-    let armed = arm_app_guard();
-    let entry: AppMain = unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
+    let entry = app_main(block, entry_off);
     let rc = entry(&API_TABLE, app_root, api::MSG_VIEW_LAYOUT, null_mut(), &mut s.app_ctx);
-    if armed {
-        fs_unlink(APP_GUARD_PATH);
-    }
-
     if rc != 0 {
         unsafe { stop_running_app(s) };
         build_launcher_ui(s);
+    } else {
+        s.guard_timer = api_timer_create(on_settled, SETTLED_MS, s as *mut LoaderState as Obj);
     }
-    stock!(api::UI_VIEW_PAINT, fn(u16) -> i32)(s.view_id);
+    true
+}
+
+extern "C" fn on_settled(timer: Obj) {
+    let ld = api_timer_user_data(timer) as *mut LoaderState;
+    if !ld.is_null() {
+        unsafe { (*ld).guard_timer = null_mut() };
+    }
+    api_timer_del(timer);
+    fs_unlink(APP_GUARD_PATH);
 }
 
 unsafe fn stop_running_app(s: &mut LoaderState) {
     if s.running_slot != 0xFF && !s.app_block.is_null() {
-        let entry: AppMain =
-            unsafe { transmute(((s.app_block as u32 + s.app_entry) | 1) as usize) };
+        let entry = app_main(s.app_block, s.app_entry);
         let _ = entry(&API_TABLE, s.app_root, api::MSG_VIEW_DELETE, null_mut(), &mut s.app_ctx);
         unsafe { res_free(s.app_block) };
+        api_timer_del(s.guard_timer);
+        s.guard_timer = null_mut();
+        fs_unlink(APP_GUARD_PATH);
     }
     if !s.app_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.app_root);
@@ -1107,19 +1207,20 @@ fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
         unsafe { res_free(block) };
         return Err(());
     }
+    #[cfg(not(test))]
     unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
     Ok((block, hdr.entry))
 }
 
 fn arm_app_guard() -> bool {
+    fs_unlink(APP_GUARD_PATH);
     let mut file: FsFile = [0; 0x2C];
     if fs_open(&mut file, APP_GUARD_PATH, api::FS_O_WRITE | api::FS_O_CREATE) < 0 {
         return false;
     }
-    let _ = fs_write(&mut file, b"WP1A");
-    let _ = fs_sync(&mut file);
+    let written = fs_write(&mut file, b"WP1A") == 4 && fs_sync(&mut file) >= 0;
     fs_close(&mut file);
-    true
+    written
 }
 
 fn local_style(obj: Obj, prop: u32, val: u32) {
@@ -1221,6 +1322,7 @@ impl<'a> BufWriter<'a> {
     }
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {}

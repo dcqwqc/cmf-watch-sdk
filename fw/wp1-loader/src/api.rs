@@ -1,4 +1,4 @@
-//! Hardware & UI ABI (v1.4) exposed by `wp1-loader` to standalone installable WP1 apps.
+//! Hardware & UI ABI (v1.5) exposed by `wp1-loader` to standalone installable WP1 apps.
 //! Standalone apps link against `ORIGIN = 0` and consume only `&Wp1Api` — zero stock firmware addresses.
 #![allow(dead_code)]
 
@@ -8,7 +8,8 @@ pub type Obj = *mut c_void;
 
 pub const WP1_LOADER_MAGIC: [u8; 4] = *b"WP1L";
 pub const WP1_ABI_MAJOR: u16 = 1;
-pub const WP1_ABI_MINOR: u16 = 4;
+pub const WP1_ABI_MINOR: u16 = 5;
+pub const FIRMWARE: [u8; 4] = [11, 0, 0, 57];
 
 pub const SCREEN_WIDTH: u16 = 410;
 pub const SCREEN_HEIGHT: u16 = 502;
@@ -223,4 +224,5 @@ pub struct Wp1Api {
     pub canvas_flush_area: extern "C" fn(Obj, i32, i32, i32, i32),
     /// Another colour for a `panel_create` object.
     pub panel_set_color: extern "C" fn(Obj, u16),
+    pub firmware: [u8; 4],
 }

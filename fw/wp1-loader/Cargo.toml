@@ -10,5 +10,4 @@ wp2-core = { path = "../wp2-core" }
 
 [[bin]]
 name = "wp1-loader"
-test = false
 bench = false
