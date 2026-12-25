@@ -1,18 +1,11 @@
 import argparse
 from pathlib import Path
-import re
 
 from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(__file__).resolve().parent.parent / "fw/openform-cards/src"
-TEXT = "".join(map(chr, range(0x20, 0x7F))) + "ÄÖÜäöüßéèà€°·×–—−…„“”‚‘’"
-DIGITS = " 0123456789:.,+-−°%"
-ICONS = {"⏵": "\ue037", "⏸": "\ue034", "⏮": "\ue045", "⏭": "\ue044"}
-
-
-def numbers(name: str) -> list[int]:
-    found = re.search(rf"{name}: \[i32; 4\] = \[([^\]]+)\]", (OUT / "tokens.rs").read_text())
-    return [int(v) for v in found[1].split(",")]
+TEXT = "".join(map(chr, (*range(0x20, 0x7F), *range(0xA0, 0x100)))) + "–—…„“”‚‘’€−"
+STEPS = ((14, 18), (18, 24), (23, 30), (28, 36))
 
 
 def rle(levels: list[int]) -> bytes:
@@ -43,27 +36,18 @@ def render(font: ImageFont.FreeTypeFont, char: str, baseline: int) -> tuple[int,
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--text-font", default="/usr/share/fonts/truetype/lato/Lato-Semibold.ttf")
-    ap.add_argument("--icon-font", required=True, help="Material Symbols Rounded TTF")
     args = ap.parse_args()
     data = bytearray()
     faces = []
-    for index, (px, icon_px) in enumerate(zip(numbers("TYPE_PX"), numbers("ICON_PX"))):
-        line = px * 6 // 5
+    for px, line in STEPS:
         font = ImageFont.truetype(args.text_font, px)
         ascent, descent = font.getmetrics()
         baseline = (line - ascent - descent) // 2 + ascent
         glyphs = []
-        for char in sorted(DIGITS if index == 3 else TEXT):
+        for char in sorted(TEXT):
             w, h, ox, oy, packed = render(font, char, baseline)
             glyphs.append((ord(char), round(font.getlength(char)), w, h, ox, oy, len(data)))
             data += packed
-        if icon_px:
-            icons = ImageFont.truetype(args.icon_font, icon_px)
-            icons.set_variation_by_axes([1, 0, 48, 500])
-            for char, source in sorted(ICONS.items()):
-                w, h, ox, _, packed = render(icons, source, 0)
-                glyphs.append((ord(char), icon_px, w, h, ox, (line - h) // 2, len(data)))
-                data += packed
         faces.append((line, sorted(glyphs)))
     (OUT / "font.dat").write_bytes(data)
     rows = ["pub static FACES: [Face; 4] = ["]

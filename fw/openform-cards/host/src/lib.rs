@@ -1,11 +1,15 @@
+mod compose;
+
+use std::collections::VecDeque;
 use std::slice;
 
-use openform_cards::compose::{compose, Card, Step};
+use compose::{compose, Card, Step, MAX_PACKET};
 use openform_cards::deck::Deck;
 use openform_cards::draw::Align;
-use openform_cards::packet::{self, Kind, Op, Ops, Reject, MAX_PACKET};
+use openform_cards::packet::{self, Kind, Op, Ops, Reject};
 use openform_cards::raster::Surface;
-use openform_cards::tokens::SKINS;
+use openform_cards::port::{Host, Port};
+use openform_cards::profile::{Profile, Shape, WATCH};
 use openform_cards::{HEIGHT, WIDTH};
 
 unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
@@ -19,10 +23,38 @@ fn give(value: &[u8], out: *mut u8, cap: usize) -> usize {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ofc_new(skin: u8) -> *mut Deck {
-    let mut deck = Box::new(Deck::new());
-    deck.skin = skin;
-    Box::into_raw(deck)
+pub unsafe extern "C" fn ofc_new(profile: *const u16) -> *mut Deck {
+    let profile = if profile.is_null() {
+        WATCH
+    } else {
+        let v = unsafe { slice::from_raw_parts(profile, 12) };
+        Profile {
+            width: v[0],
+            height: v[1],
+            density_ppi: v[2],
+            shape: match v[3] {
+                0 => Shape::Absent,
+                1 => Shape::Rect { corner_radius: v[4] },
+                _ => Shape::Round,
+            },
+            color_bits: v[5] as u8,
+            inputs: v[6] as u8,
+            max_payload: v[7],
+            haptics: v[8] != 0,
+            margin: v[9] as u8,
+            top: v[10] as u8,
+            bottom: v[11] as u8,
+        }
+    };
+    let mut deck = Deck::new(profile);
+    deck.welcome = false;
+    Box::into_raw(Box::new(deck))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofc_event(deck: *mut Deck, ptr: *const u8, len: usize, revision: u16, out: *mut u8) -> usize {
+    let result = unsafe { (*deck).check_event(bytes(ptr, len), revision) };
+    give(result.err().unwrap_or("ok").as_bytes(), out, 16)
 }
 
 #[unsafe(no_mangle)]
@@ -52,8 +84,9 @@ pub unsafe extern "C" fn ofc_touch(deck: *mut Deck, state: u8, x: i32, y: i32, o
     v[..2].copy_from_slice(&[r.redraw as u8, r.buzz]);
     if let Some(e) = r.event {
         v[2] = 1;
-        let frame = packet::action_frame(0, e.surface_id, e.action_id, e.gesture, e.value, e.revision);
-        v[3..].copy_from_slice(&frame);
+        v[3..5].copy_from_slice(&[packet::OUT_ACTION, 0]);
+        v[5..9].copy_from_slice(&e.bytes());
+        v[9..].copy_from_slice(&e.revision.to_le_bytes());
     }
     give(&v, out, v.len());
 }
@@ -133,9 +166,6 @@ fn describe(data: &[u8]) -> Result<String, Reject> {
         Kind::Expire => "expire",
     };
     let mut ops = Vec::new();
-    if h.kind == Kind::Full {
-        packet::check(body)?;
-    }
     for item in Ops(body) {
         let (code, p) = item?;
         ops.push(if h.kind == Kind::Delta {
@@ -164,7 +194,6 @@ pub unsafe extern "C" fn ofc_describe(ptr: *const u8, len: usize, out: *mut u8, 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ofc_compose(
-    skin: u8,
     id: u8,
     revision: u16,
     ttl: u16,
@@ -197,7 +226,128 @@ pub unsafe extern "C" fn ofc_compose(
         _ => return 0,
     };
     let mut buf = [0; MAX_PACKET];
-    let skin = &SKINS[(skin as usize).min(SKINS.len() - 1)];
-    let size = compose(card, skin, id, revision, ttl, &mut buf);
+    let size = compose(card, id, revision, ttl, &mut buf);
     give(&buf[..size], out, MAX_PACKET)
+}
+
+struct Desk {
+    sent: VecDeque<Vec<u8>>,
+    state: Vec<u8>,
+    up: bool,
+    save_ok: bool,
+    saves: u32,
+    buzz: u8,
+}
+
+impl Host for Desk {
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        assert!(bytes.len() <= 60);
+        if self.up {
+            self.sent.push_back(bytes.to_vec());
+        }
+        self.up
+    }
+
+    fn save(&mut self, state: &[u8]) -> bool {
+        self.saves += 1;
+        if self.save_ok {
+            self.state = state.to_vec();
+        }
+        self.save_ok
+    }
+
+    fn erase(&mut self) {
+        self.state.clear();
+    }
+
+    fn buzz(&mut self, strength: u8) {
+        self.buzz = strength;
+    }
+
+    fn battery(&mut self) -> (u8, u8) {
+        (73, 1)
+    }
+
+    fn firmware(&mut self) -> [u8; 4] {
+        [11, 0, 0, 57]
+    }
+}
+
+pub struct Sim {
+    port: Port,
+    desk: Desk,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_new(state: *const u8, len: usize) -> *mut Sim {
+    let state = unsafe { bytes(state, len) }.to_vec();
+    let port = Port::new(&state);
+    let desk = Desk { sent: VecDeque::new(), state, up: true, save_ok: true, saves: 0, buzz: 0 };
+    Box::into_raw(Box::new(Sim { port, desk }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_free(sim: *mut Sim) {
+    drop(unsafe { Box::from_raw(sim) });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_set(sim: *mut Sim, up: u8, save_ok: u8) {
+    let desk = unsafe { &mut (*sim).desk };
+    (desk.up, desk.save_ok) = (up != 0, save_ok != 0);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_message(sim: *mut Sim, ptr: *const u8, len: usize) -> u8 {
+    let Sim { port, desk } = unsafe { &mut *sim };
+    port.message(desk, unsafe { bytes(ptr, len) }) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_touch(sim: *mut Sim, state: u8, x: i32, y: i32) -> u8 {
+    let Sim { port, desk } = unsafe { &mut *sim };
+    port.touch(desk, state, x, y) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_key(sim: *mut Sim, code: u32) -> u8 {
+    let Sim { port, desk } = unsafe { &mut *sim };
+    port.key(desk, code) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_tick(sim: *mut Sim, ms: u32) -> u8 {
+    let Sim { port, desk } = unsafe { &mut *sim };
+    port.tick(desk, ms) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_alive(sim: *mut Sim) -> u8 {
+    let Sim { port, desk } = unsafe { &mut *sim };
+    port.alive(desk) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_sent(sim: *mut Sim, out: *mut u8) -> usize {
+    unsafe { (*sim).desk.sent.pop_front() }.map_or(0, |frame| give(&frame, out, 60))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_state(sim: *mut Sim, out: *mut u8) -> usize {
+    give(unsafe { &(*sim).desk.state }, out, 256)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_saves(sim: *mut Sim) -> u32 {
+    unsafe { (*sim).desk.saves }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_buzz(sim: *mut Sim) -> u8 {
+    unsafe { std::mem::take(&mut (*sim).desk.buzz) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_render(sim: *mut Sim, px: *mut u16) {
+    unsafe { (*sim).port.render(&mut Surface::new(px, WIDTH, HEIGHT)) };
 }

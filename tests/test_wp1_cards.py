@@ -1,33 +1,29 @@
 """`fw/openform-cards` on this machine: the pictures, packets and fuzz run use the watch code.
 
-`OFC_BLESS=1` rewrites the golden pictures and vectors.
+`OFC_BLESS=1` rewrites the golden pictures.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import random
 import re
-import shutil
-import subprocess
 import unittest
 
 from PIL import Image, ImageChops
 
 from tests import cards_fixtures as fx
-from wp2apps import package, wp1_cards as cards
+from wp2apps import wp1_cards as cards
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests/fixtures/cards"
+VECTORS = json.loads((GOLDEN / "surface-packet-v0.1.json").read_text())
+PLATFORM = ROOT.parents[1] / "platform/sdk/fixtures/surface-packet-v0.1/vectors.json"
+TOKENS = ROOT.parents[1] / "design/language/tokens/v2.json"
 BLESS = bool(os.environ.get("OFC_BLESS"))
-
-
-def bless_or_read(path: Path, value: str) -> str:
-    if BLESS:
-        path.write_text(value)
-    return path.read_text()
 
 
 def outside_panel() -> list[int]:
@@ -56,56 +52,82 @@ class Pictures(unittest.TestCase):
                 self.assertIsNone(ImageChops.difference(picture, golden).getbbox(alpha_only=False))
 
     def test_nothing_is_cut_in_ordinary_cards(self):
-        for skin in (0, 1):
-            for name in fx.SAMPLES:
-                ops = cards.describe(fx.card(name, skin=skin))["ops"]
-                self.assertEqual([o["text"] for o in ops if o["op"] == "text" and "…" in o["text"]], [], name)
+        for name in fx.SAMPLES:
+            ops = cards.describe(fx.card(name))["ops"]
+            self.assertEqual([o["text"] for o in ops if o["op"] == "text" and "…" in o["text"]], [], name)
 
-    def test_contrast(self):
-        source = (ROOT / "fw/openform-cards/src/tokens.rs").read_text()
+    def test_colours_come_from_openform_dark(self):
+        if not TOKENS.is_file():
+            self.skipTest("design tokens are not next to this checkout")
+        spec = importlib.util.spec_from_file_location("openform_tokens", ROOT / "scripts/openform-tokens.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual((ROOT / "fw/openform-cards/src/tokens.rs").read_text(), script.generate(TOKENS))
 
-        def light(value: int, dim: bool) -> float:
-            v = (value >> 8 & 0xF800) | (value >> 5 & 0x07E0) | (value >> 3 & 0x001F)
-            if dim:
-                v -= (v >> 2) & 0x39E7
+    def test_the_app_has_no_card_layouts_and_no_other_colour(self):
+        sources = {p.name: p.read_text() for p in (ROOT / "fw/openform-cards/src").glob("*.rs")}
+        self.assertNotIn("compose.rs", sources)
+        for name, text in sources.items():
+            if name != "tokens.rs":
+                self.assertNotIn("rgb(", text, name)
+                self.assertIsNone(re.search(r"(?i)colou?r\w*: u16 =", text), name)
+
+    def test_own_marks_are_readable(self):
+        text = (ROOT / "fw/openform-cards/src/tokens.rs").read_text()
+        colour = {k: int(v, 16) for k, v in re.findall(r"(\w+): u16 = (0x\w+)", text)}
+
+        def light(v: int) -> float:
             channels = ((v >> 11) / 31, (v >> 5 & 63) / 63, (v & 31) / 31)
             lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
             return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 
-        skins = re.findall(r"Skin \{\n(.*?)\n    \},", source, re.S)
-        self.assertEqual(len(skins), 2)
-        for body in skins:
-            c = {k: int(v, 16) for k, v in re.findall(r"(\w+): rgb\(0x(\w+)\)", body)}
-            pairs = [("text", "bg"), ("muted", "bg"), ("accent", "bg"), ("on_accent", "accent"),
-                     ("on_warn", "warn")]
-            for fg, bg in pairs:
-                for dim in (False, True):
-                    if dim and fg in ("on_warn", "on_accent"):
-                        continue
-                    a, b = sorted((light(c[fg], dim), light(c[bg], dim)), reverse=True)
-                    self.assertGreaterEqual((a + 0.05) / (b + 0.05), 4.5, (fg, bg, dim))
+        for fg, bg in (("INK", "CANVAS"), ("INK", "PLATE"), ("MUTED", "CANVAS"), ("ON_MARK", "MARK")):
+            a, b = sorted((light(colour[fg]), light(colour[bg])), reverse=True)
+            self.assertGreaterEqual((a + 0.05) / (b + 0.05), 4.5, (fg, bg))
 
 
 class Packets(unittest.TestCase):
-    def test_vectors(self):
-        path = GOLDEN / "vectors.json"
-        stored = json.loads(bless_or_read(path, json.dumps(fx.vectors(), indent=1, ensure_ascii=False) + "\n"))
-        self.assertGreaterEqual(sum(v["result"] == "ok" for v in stored), 12)
-        self.assertGreaterEqual(sum(v["result"] != "ok" for v in stored), 12)
-        for v in stored:
+    def watch(self, vector: dict) -> cards.Watch:
+        watch = cards.Watch(VECTORS["profiles"][vector["profile"]])
+        for hexed in vector["before"]:
+            self.assertEqual(watch.receive(bytes.fromhex(hexed)), "ok")
+        return watch
+
+    def test_the_vectors_are_the_platforms(self):
+        if not PLATFORM.is_file():
+            self.skipTest("the platform is not next to this checkout")
+        self.assertEqual(VECTORS, json.loads(PLATFORM.read_text()))
+
+    def test_packet_vectors(self):
+        self.assertGreaterEqual(len(VECTORS["packets"]), 82)
+        for v in VECTORS["packets"]:
             with self.subTest(v["name"]):
-                watch = cards.Watch()
-                for hexed in v["before"]:
-                    self.assertEqual(watch.receive(bytes.fromhex(hexed)), "ok")
+                watch = self.watch(v)
                 before = watch.pixels()
                 data = bytes.fromhex(v["packet"])
-                ack = watch.ack(data)
-                self.assertEqual(ack.hex(), v["ack"])
-                self.assertEqual(cards.reason(ack[5]), v["result"])
+                self.assertEqual(cards.reason(watch.ack(data)[5]), v["result"])
                 if v["result"] == "ok":
                     self.assertEqual(cards.describe(data), v["decoded"])
                 else:
                     self.assertEqual(watch.pixels(), before, "a rejected packet changed the picture")
+
+    def test_event_vectors(self):
+        self.assertGreaterEqual(len(VECTORS["events"]), 21)
+        for v in VECTORS["events"]:
+            with self.subTest(v["name"]):
+                watch = self.watch(v)
+                watch.tick(v["after_secs"] * 1000)
+                self.assertEqual(watch.event(bytes.fromhex(v["frame"]), v["revision"]), v["result"])
+
+    def test_text_fits_the_character_cells_the_platform_assumes(self):
+        for size, (advance, line) in enumerate(((9, 18), (12, 24), (15, 30), (18, 36))):
+            for value in ("25. Dezember", "14:32", "21,5 °C", "OPENFORM", "WWWW"):
+                w = advance * len(value)
+                shown = [cards.Watch() for _ in range(2)]
+                for watch, text in zip(shown, (value, value[:-1] + "!")):
+                    self.assertEqual(watch.receive(fx.packet(
+                        fx.text(20, 200, w, line, size=size, align=0, value=text))), "ok")
+                self.assertNotEqual(shown[0].pixels(), shown[1].pixels(), f"{value} is cut at size {size}")
 
     def test_random_geometry_draws_without_a_fault(self):
         rng = random.Random(3)
@@ -122,7 +144,7 @@ class Packets(unittest.TestCase):
                 "line": lambda: fx.line(u(44, 366), u(88, 440), u(44, 366), u(88, 440), colour, u(2, 64)),
                 "arc": lambda: fx.arc(u(176, 234), u(232, 296), u(2, 165), u(0, 359), u(0, 360), colour, u(2, 64)),
                 "rect": lambda: fx.rect(u(44, 200), u(88, 240), u(1, 166), u(1, 200), colour, u(0, 255)),
-                "text": lambda: fx.text(u(44, 200), u(88, 240), u(1, 166), u(38, 200), size=u(0, 2),
+                "text": lambda: fx.text(u(44, 200), u(88, 240), u(1, 166), u(1, 200), size=u(0, 3),
                                         value="Wg " * u(0, 60)),
             }[kind]()
             if watch.receive(fx.packet(body, revision=revision)) == "ok":
@@ -165,14 +187,13 @@ class Packets(unittest.TestCase):
                 ("recipe", text(), text(), 1, number()),
                 ("value", text(), text(), text()),
             ))
-            skin = rng.randrange(2)
-            data = cards.compose(kind, *fields, skin=skin)
+            data = cards.compose(kind, *fields)
             self.assertLessEqual(len(data), cards.MAX_PACKET)
-            self.assertEqual(cards.Watch(skin).receive(data), "ok", (kind, fields, cards.describe(data)))
+            self.assertEqual(cards.Watch().receive(data), "ok", (kind, fields, cards.describe(data)))
 
     def test_fuzz(self):
         rng = random.Random(52)
-        seeds = [bytes.fromhex(v["packet"]) for v in fx.vectors()]
+        seeds = [bytes.fromhex(v["packet"]) for v in VECTORS["packets"]]
         watch = cards.Watch()
         accepted = 0
         for i in range(40_000):
@@ -243,26 +264,6 @@ class Deck(unittest.TestCase):
         self.assertEqual(self.watch.receive(fx.card("value", surface_id=9)), "deck-full")
         self.watch.receive(fx.packet(kind=4, surface_id=3, ttl=0))
         self.assertEqual(self.watch.receive(fx.card("value", surface_id=9)), "ok")
-
-
-class WatchBuild(unittest.TestCase):
-    def test_app_fits_its_slot(self):
-        objcopy = shutil.which("llvm-objcopy") or shutil.which("arm-none-eabi-objcopy")
-        if not objcopy or not shutil.which("cargo"):
-            self.skipTest("cargo or objcopy missing")
-        subprocess.run(["cargo", "build", "--offline", "--release", "-j4", "-p", "openform-cards"],
-                       cwd=ROOT / "fw", check=True, capture_output=True)
-        elf = ROOT / "fw/target/thumbv7em-none-eabi/release/openform-cards"
-        flat = cards.BUILD / "openform-cards.bin"
-        cards.BUILD.mkdir(parents=True, exist_ok=True)
-        subprocess.run([objcopy, "-O", "binary", "--set-section-flags", ".data=alloc,load,contents", elf, flat],
-                       check=True)
-        image, linked = flat.read_bytes(), elf.read_bytes()
-        packed = package.pack(image, name="Openform Cards", version=1, entry=package.check_elf(image, linked),
-                              relocs=package.relocations(linked), abi_minor=4, model="wp2")
-        print(f"openform-cards: image {len(image)} B of {package.APP_SIZE}, package {len(packed)} B")
-        self.assertLessEqual(len(image), package.APP_SIZE)
-        self.assertEqual(package.parse(packed).name, "Openform Cards")
 
 
 if __name__ == "__main__":

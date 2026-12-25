@@ -11,6 +11,7 @@ pub enum Align {
 }
 
 const ELLIPSIS: char = '…';
+const CELLS: [i32; 4] = [9, 12, 15, 18];
 
 fn face(size: u8) -> &'static Face {
     &FACES[(size as usize).min(FACES.len() - 1)]
@@ -130,9 +131,21 @@ fn run(s: &mut Surface, text: &str, size: u8, mut x: i32, y: i32, color: u16) ->
 
 pub fn text(s: &mut Surface, area: Area, color: u16, size: u8, align: Align, text: &str) {
     let (w, h) = (area.x1 - area.x0, line_height(size));
-    let count = ((area.y1 - area.y0) / h) as usize;
+    let count = ((area.y1 - area.y0) / h).max(1) as usize;
     let outer = s.clip;
     s.clip = area;
+    let natural = width(size, text);
+    if natural > w && text.chars().count() as i32 * CELLS[size as usize & 3] <= w {
+        let mut used = 0;
+        for c in text.chars() {
+            if let Some(g) = glyph(size, c) {
+                put(s, g, area.x0 + used * w / natural, area.y0, color);
+                used += g.advance as i32;
+            }
+        }
+        s.clip = outer;
+        return;
+    }
     let mut rest = text;
     for n in 0..count {
         if rest.trim_start_matches(' ').is_empty() {
@@ -227,7 +240,9 @@ pub fn dim(s: &mut Surface, area: Area, radius: i32) {
             }
             unsafe {
                 let p = s.px.add((y * WIDTH + x) as usize);
-                *p -= (*p >> 2) & 0x39E7;
+                if *p != crate::tokens::CANVAS {
+                    *p -= (*p >> 2) & 0x39E7;
+                }
             }
         }
     }

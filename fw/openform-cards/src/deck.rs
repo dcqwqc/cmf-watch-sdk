@@ -1,13 +1,19 @@
 use crate::draw::{self, Align};
-use crate::packet::{self, Kind, Op, Reject, DRAG, MAX_BODY, TAP};
+use crate::packet::{self, Kind, Op, Reject, CROWN, DRAG, KEY, LONG_PRESS, MAX_BODY, TAP};
 use crate::raster::{Area, Surface};
-use crate::tokens::{self, Skin, M, S, SKINS};
+use crate::profile::Profile;
+use crate::tokens;
 use crate::{HEIGHT, WIDTH};
 
 pub const SLOTS: usize = 8;
 const SLOP: i32 = 16;
 const SWIPE: i32 = 60;
 const STEP: i32 = 40;
+const SMALL: u8 = 1;
+const BODY: u8 = 2;
+const TEXT_EXPIRED: &str = "Expired";
+const TEXT_OFFLINE: &str = "Offline";
+pub const TEXT_UNPAIRED: &str = "Connect this watch in Openform";
 
 pub const UP: u8 = 0;
 pub const DOWN: u8 = 1;
@@ -42,7 +48,8 @@ pub struct Deck {
     shown: u8,
     link: bool,
     press: Press,
-    pub skin: u8,
+    pub profile: Profile,
+    pub welcome: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -61,14 +68,18 @@ pub struct Reaction {
     pub event: Option<Event>,
 }
 
-impl Default for Deck {
-    fn default() -> Deck {
-        Deck::new()
+fn code(bit: u8) -> u8 {
+    bit.trailing_zeros() as u8 + 1
+}
+
+impl Event {
+    pub fn bytes(&self) -> [u8; 4] {
+        [self.surface_id, self.action_id, self.gesture, self.value as u8]
     }
 }
 
 impl Deck {
-    pub const fn new() -> Deck {
+    pub const fn new(profile: Profile) -> Deck {
         let press = Press {
             active: false,
             moved: false,
@@ -79,7 +90,7 @@ impl Deck {
             action: 0,
             gestures: 0,
         };
-        Deck { cards: [EMPTY; SLOTS], shown: 0, link: false, press, skin: 0 }
+        Deck { cards: [EMPTY; SLOTS], shown: 0, link: false, press, profile, welcome: true }
     }
 
     fn find(&self, id: u8) -> Option<usize> {
@@ -100,11 +111,15 @@ impl Deck {
     }
 
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), Reject> {
+        if bytes.len() >= packet::HEADER && bytes.len() > self.profile.max_payload as usize {
+            return Err(Reject::TooLong);
+        }
         let (h, body) = packet::header(bytes)?;
         let found = self.find(h.surface_id);
         match h.kind {
             Kind::Full => {
-                packet::check(body)?;
+                packet::check_ops(body)?;
+                packet::check_surface(&self.profile, body)?;
                 let at = found
                     .or_else(|| self.cards.iter().position(|c| !c.used))
                     .or_else(|| self.cards.iter().position(|c| c.ttl_ms == 0 && c.id != self.shown))
@@ -122,15 +137,13 @@ impl Deck {
                 c.body[..body.len()].copy_from_slice(body);
             }
             Kind::Delta => {
+                packet::check_changes(body)?;
                 let c = &mut self.cards[found.ok_or(Reject::BaseRevision)?];
                 if c.ttl_ms == 0 || h.base != c.revision {
                     return Err(Reject::BaseRevision);
                 }
-                if h.revision <= c.revision {
-                    return Err(Reject::Revision);
-                }
                 let mut next = [0; MAX_BODY];
-                let n = packet::patch(&c.body[..c.len as usize], body, &mut next)?;
+                let n = packet::patch(&self.profile, &c.body[..c.len as usize], body, &mut next)?;
                 c.revision = h.revision;
                 c.ttl_ms = h.ttl as u32 * 1000;
                 c.len = n as u8;
@@ -187,6 +200,57 @@ impl Deck {
 
     fn live_body(&self) -> Option<&[u8]> {
         self.shown_card().filter(|c| c.ttl_ms > 0).map(|c| &c.body[..c.len as usize])
+    }
+
+    pub fn linked(&self) -> bool {
+        self.link
+    }
+
+    pub fn live(&self) -> bool {
+        self.live_body().is_some()
+    }
+
+    pub fn wipe(&mut self) {
+        self.cards = [EMPTY; SLOTS];
+        self.shown = 0;
+        self.press.active = false;
+    }
+
+    pub fn key(&self, value: i8) -> Event {
+        let card = self.shown_card().filter(|c| c.ttl_ms > 0);
+        let action = self.live_body().and_then(|body| {
+            packet::ops(body).find_map(|op| match op {
+                Op::Zone { action, gestures, .. } if gestures & KEY != 0 => Some(action),
+                _ => None,
+            })
+        });
+        Event {
+            surface_id: card.map_or(0, |c| c.id),
+            action_id: action.unwrap_or(0),
+            gesture: code(KEY),
+            value,
+            revision: card.map_or(0, |c| c.revision),
+        }
+    }
+
+    pub fn check_event(&self, frame: &[u8], revision: u16) -> Result<(), &'static str> {
+        let &[surface_id, action_id, gesture, value] = frame else { return Err("length") };
+        if !(code(TAP)..=code(CROWN)).contains(&gesture) {
+            return Err("gesture");
+        }
+        let bit = 1 << (gesture - 1);
+        if bit & (TAP | LONG_PRESS) != 0 && value != 0 {
+            return Err("value");
+        }
+        let card = self.find(surface_id).map(|i| &self.cards[i]).filter(|c| c.ttl_ms > 0).ok_or("surface")?;
+        if card.revision != revision {
+            return Err("revision");
+        }
+        let gestures = packet::ops(&card.body[..card.len as usize]).find_map(|op| match op {
+            Op::Zone { action, gestures, .. } if action == action_id => Some(gestures),
+            _ => None,
+        });
+        if gestures.ok_or("action")? & bit == 0 { Err("gesture") } else { Ok(()) }
     }
 
     pub fn touch(&mut self, state: u8, x: i32, y: i32) -> Reaction {
@@ -253,7 +317,7 @@ impl Deck {
         out.event = gesture.map(|(gesture, value)| Event {
             surface_id: card.id,
             action_id: p.action,
-            gesture,
+            gesture: code(gesture),
             value,
             revision: card.revision,
         });
@@ -261,12 +325,11 @@ impl Deck {
     }
 
     pub fn render(&self, s: &mut Surface) {
-        let skin: &Skin = &SKINS[(self.skin as usize).min(SKINS.len() - 1)];
         let screen = Area::new(0, 0, WIDTH, HEIGHT);
-        s.fill(screen, skin.bg);
+        s.fill(screen, tokens::CANVAS);
         let notice = |s: &mut Surface, message: &str| {
-            let area = Area::new(24, 224, WIDTH - 24, 224 + draw::line_height(M));
-            draw::text(s, area, skin.text, M, Align::Center, message);
+            let area = Area::new(24, 236, WIDTH - 24, 236 + draw::line_height(BODY));
+            draw::text(s, area, tokens::INK, BODY, Align::Center, message);
         };
         match self.shown_card() {
             Some(c) if c.ttl_ms > 0 => {
@@ -283,22 +346,23 @@ impl Deck {
                     draw::dim(s, area, shape.unwrap_or(WIDTH));
                 }
             }
-            Some(_) => notice(s, tokens::TEXT_EXPIRED),
-            None => notice(s, if self.link { tokens::TEXT_EMPTY } else { tokens::TEXT_NO_CONNECTION }),
+            Some(_) => notice(s, TEXT_EXPIRED),
+            None if self.welcome => notice(s, TEXT_UNPAIRED),
+            None => {}
         }
-        if !self.link && self.shown_card().is_some() {
+        if !self.link && (self.shown_card().is_some() || !self.welcome) {
             draw::dim(s, screen, 0);
-            let pill = Area::new(130, 8, WIDTH - 130, 50);
-            draw::rect(s, pill, skin.warn, 255);
-            let label = Area::new(130, 10, WIDTH - 130, 10 + draw::line_height(S));
-            draw::text(s, label, skin.on_warn, S, Align::Center, tokens::TEXT_OFFLINE);
+            let pill = Area::new(150, 12, WIDTH - 150, 48);
+            draw::rect(s, pill, tokens::MARK, 255);
+            let label = Area::new(150, 18, WIDTH - 150, 18 + draw::line_height(SMALL));
+            draw::text(s, label, tokens::ON_MARK, SMALL, Align::Center, TEXT_OFFLINE);
         }
         let count = self.cards.iter().filter(|c| c.used).count() as i32;
         if count > 1 {
             let mut x = WIDTH / 2 - (count - 1) * 10;
             let mut ids = self.cards.iter().filter(|c| c.used).map(|c| c.id as i32).min();
             while let Some(id) = ids {
-                s.disc((x, 487), if id == self.shown as i32 { 7 } else { 3 }, skin.dot);
+                s.disc((x, 487), if id == self.shown as i32 { 7 } else { 3 }, tokens::DOT);
                 x += 20;
                 ids = self.cards.iter().filter(|c| c.used && c.id as i32 > id).map(|c| c.id as i32).min();
             }

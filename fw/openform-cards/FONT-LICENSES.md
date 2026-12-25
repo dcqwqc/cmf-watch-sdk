@@ -5,8 +5,7 @@ font software and are not offered under the original font names.
 
 | Glyphs | Source file | Licence |
 |---|---|---|
-| Text and digits | Lato Semibold (`Lato-Semibold.ttf`, Debian `fonts-lato`), © 2010-2011 Łukasz Dziedzic, Reserved Font Name "Lato" | SIL OFL 1.1, below |
-| Play, pause, previous, next | Material Symbols Rounded (subset TTF found on this machine), © Google | Apache 2.0, `LICENSE-APACHE-2.0.txt` |
+| All | Lato Semibold (`Lato-Semibold.ttf`, Debian `fonts-lato`), © 2010-2011 Łukasz Dziedzic, Reserved Font Name "Lato" | SIL OFL 1.1, below |
 
 ## SIL Open Font License 1.1
 

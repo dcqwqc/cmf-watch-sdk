@@ -1,15 +1,26 @@
-use core::fmt::Write;
+use std::fmt::Write;
 
-use crate::draw::{self, Align};
-use crate::packet::{ARC, DRAG, HAPTIC, HEADER, MAX_PACKET, RECT, TAP, TEXT, TOUCH_ZONE};
-use crate::raster::Area;
-use crate::tokens::{Skin, DISPLAY_RADIUS, L, M, S, XL};
-use crate::{HEIGHT, WIDTH};
+use openform_cards::draw::{self, Align};
+use openform_cards::packet::{ARC, DRAG, HAPTIC, HEADER, RECT, TAP, TEXT, TOUCH_ZONE};
+use openform_cards::raster::Area;
+use openform_cards::profile::WATCH;
+use openform_cards::tokens::{ACCENT, INK, MUTED, ON_ACCENT, PLATE};
+use openform_cards::{HEIGHT, WIDTH};
 
 pub const PRIMARY: u8 = 1;
 pub const PREVIOUS: u8 = 2;
 pub const NEXT: u8 = 3;
 const BUZZ: u8 = 160;
+const S: u8 = 0;
+const M: u8 = 1;
+const L: u8 = 2;
+const XL: u8 = 3;
+const DISPLAY_RADIUS: i32 = 100;
+const CONTROL_RADIUS: u8 = 255;
+const PANEL_RADIUS: u8 = 32;
+const RING_WIDTH: u8 = 12;
+const SIDE: i32 = 24;
+pub const MAX_PACKET: usize = WATCH.max_payload as usize;
 
 #[derive(Copy, Clone)]
 pub enum Step {
@@ -34,21 +45,21 @@ struct Short {
 }
 
 impl Short {
-    fn new(args: core::fmt::Arguments) -> Short {
+    fn new(args: std::fmt::Arguments) -> Short {
         let mut s = Short { buf: [0; 32], n: 0 };
         let _ = s.write_fmt(args);
         s
     }
 
     fn get(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.n]).unwrap_or("")
+        std::str::from_utf8(&self.buf[..self.n]).unwrap_or("")
     }
 }
 
 impl Write for Short {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let end = self.n + s.len();
-        self.buf.get_mut(self.n..end).ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.buf.get_mut(self.n..end).ok_or(std::fmt::Error)?.copy_from_slice(s.as_bytes());
         self.n = end;
         Ok(())
     }
@@ -159,38 +170,38 @@ struct Player<'a> {
     position_size: u8,
 }
 
-fn player(o: &mut Out, k: &Skin, p: Player) {
+fn player(o: &mut Out, p: Player) {
     const CENTER: (u16, u16) = (205, 296);
     if let Some((done, total)) = p.ring {
         let sweep = (done.min(total) as u64 * 360 / total.max(1) as u64) as u16;
-        o.arc(CENTER, 112, 360, k.surface, k.ring_width);
-        o.arc(CENTER, 112, sweep, k.accent, k.ring_width);
+        o.arc(CENTER, 112, 360, PLATE, RING_WIDTH);
+        o.arc(CENTER, 112, sweep, ACCENT, RING_WIDTH);
     }
     let play = Area::new(130, 221, 280, 371);
-    o.rect(play, k.accent, k.control_radius);
-    o.centered_in(play, 258, k.on_accent, L, if p.playing { "⏸" } else { "⏵" });
+    o.rect(play, ACCENT, CONTROL_RADIUS);
+    o.centered_in(play, 281, ON_ACCENT, L, if p.playing { "Pause" } else { "Play" });
     o.zone(play, PRIMARY, TAP);
     let sides = [Area::new(16, 258, 92, 334), Area::new(WIDTH - 92, 258, WIDTH - 16, 334)];
     match p.step {
         Step::None => {}
         Step::Tracks => {
-            for ((a, icon), action) in sides.into_iter().zip(["⏮", "⏭"]).zip([PREVIOUS, NEXT]) {
-                o.centered_in(a, 270, k.text, M, icon);
+            for ((a, icon), action) in sides.into_iter().zip(["Back", "Next"]).zip([PREVIOUS, NEXT]) {
+                o.centered_in(a, 284, INK, M, icon);
                 o.zone(a, action, TAP);
             }
         }
         Step::Seconds(n) => {
             let labels = [Short::new(format_args!("−{n}")), Short::new(format_args!("+{n}"))];
             for ((a, label), action) in sides.into_iter().zip(&labels).zip([PREVIOUS, NEXT]) {
-                o.centered_in(a, 277, k.text, S, label.get());
+                o.centered_in(a, 287, INK, S, label.get());
                 o.zone(a, action, TAP);
             }
         }
     }
     let y = if p.position_size == M { 414 } else { 420 };
-    o.centered(y, 48, k.text, p.position_size, p.position);
-    o.heading(58, k.side, k.text, p.title);
-    o.centered(136, k.side, k.muted, S, p.sub);
+    o.centered(y, 48, INK, p.position_size, p.position);
+    o.heading(58, SIDE, INK, p.title);
+    o.centered(136, SIDE, MUTED, S, p.sub);
 }
 
 impl Out<'_> {
@@ -199,43 +210,40 @@ impl Out<'_> {
     }
 }
 
-pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, buf: &mut [u8; MAX_PACKET]) -> usize {
+pub fn compose(card: Card, surface_id: u8, revision: u16, ttl: u16, buf: &mut [u8; MAX_PACKET]) -> usize {
     let mut o = Out { buf, n: HEADER };
-    if k.bg != 0 {
-        o.rect(Area::new(0, 0, WIDTH, HEIGHT), k.bg, 0);
-    }
     match card {
         Card::Clock { time, date, title, when } => {
             let tall = draw::width(S, date) > WIDTH - 2 * 16;
             let drop = if tall { draw::line_height(S) - 6 } else { 0 };
             if time.chars().all(|c| draw::has(XL, c)) && draw::width(XL, time) <= WIDTH - 2 * 16 {
-                o.centered(76, 16, k.text, XL, time);
+                o.centered(76, 16, INK, XL, time);
             } else {
-                o.centered(120, k.side, k.text, L, time);
+                o.centered(120, SIDE, INK, L, time);
             }
             if !title.is_empty() {
-                o.rect(Area::new(145, 290 + drop, 265, 294 + drop), k.surface, 2);
-                o.centered(392 + drop, 48, k.accent, S, when);
-                o.heading(308 + drop, k.side, k.text, title);
+                o.rect(Area::new(145, 290 + drop, 265, 294 + drop), PLATE, 2);
+                o.centered(392 + drop, 48, ACCENT, S, when);
+                o.heading(308 + drop, SIDE, INK, title);
             }
             let lines = if tall { 2 } else { 1 };
-            o.text(Area::new(16, 236, WIDTH - 16, 236 + lines * draw::line_height(S)), k.muted, S, Align::Center, date);
+            o.text(Area::new(16, 236, WIDTH - 16, 236 + lines * draw::line_height(S)), MUTED, S, Align::Center, date);
         }
         Card::Lamp { name, on, level } => {
             let level = level.min(100) as i32;
             let tall = draw::width(S, name) > WIDTH - 80;
             let pill = Area::new(95, if tall { 138 } else { 104 }, 315, 392);
-            o.rect(pill, k.surface, k.panel_radius);
+            o.rect(pill, PLATE, PANEL_RADIUS);
             if on {
-                let least = 2 * k.panel_radius as i32;
+                let least = 2 * PANEL_RADIUS as i32;
                 let h = least + (pill.y1 - pill.y0 - least) * level / 100;
-                o.rect(Area::new(pill.x0, pill.y1 - h, pill.x1, pill.y1), k.accent, k.panel_radius);
+                o.rect(Area::new(pill.x0, pill.y1 - h, pill.x1, pill.y1), ACCENT, PANEL_RADIUS);
             }
             o.zone(pill, PRIMARY, TAP | DRAG);
             let value = Short::new(format_args!("{level} %"));
-            o.centered(396, 60, k.text, L, if on { value.get() } else { "Off" });
+            o.centered(396, 60, INK, L, if on { value.get() } else { "Off" });
             let lines = if tall { 2 } else { 1 };
-            o.text(Area::new(40, 58, WIDTH - 40, 58 + lines * draw::line_height(S)), k.muted, S, Align::Center, name);
+            o.text(Area::new(40, 58, WIDTH - 40, 58 + lines * draw::line_height(S)), MUTED, S, Align::Center, name);
         }
         Card::Player { title, sub, playing, position, step } => {
             let shown = position.map(|(at, total)| {
@@ -243,7 +251,7 @@ pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, bu
             });
             let position_text = shown.as_ref().map_or("", Short::get);
             let p = Player { title, sub, playing, ring: position, step, position: position_text, position_size: S };
-            player(&mut o, k, p);
+            player(&mut o, p);
         }
         Card::Timer { title, sub, running, remaining, total } => {
             let left = clock(remaining);
@@ -257,37 +265,37 @@ pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, bu
                 position: left.get(),
                 position_size: M,
             };
-            player(&mut o, k, p);
+            player(&mut o, p);
         }
         Card::Recipe { heading, text, running, remaining } => {
             if remaining > 0 {
                 let button = Area::new(65, 372, 345, 460);
                 let inset = button.x0.max(HEIGHT - button.y1);
-                o.rect(button, k.accent, k.control_radius.min((DISPLAY_RADIUS - inset) as u8));
-                let icon = if running { "⏸" } else { "⏵" };
+                o.rect(button, ACCENT, CONTROL_RADIUS.min((DISPLAY_RADIUS - inset) as u8));
+                let icon = if running { "Pause" } else { "Play" };
                 let label = Short::new(format_args!("{icon} {}", clock(remaining).get()));
-                o.centered_in(button, 390, k.on_accent, M, label.get());
+                o.centered_in(button, 404, ON_ACCENT, M, label.get());
                 o.zone(button, PRIMARY, TAP);
             }
-            o.centered(58, 40, k.muted, S, heading);
-            let a = Area::new(k.side, 104, WIDTH - k.side, 364);
+            o.centered(58, 40, MUTED, S, heading);
+            let a = Area::new(SIDE, 104, WIDTH - SIDE, 364);
             let room = ((a.y1 - a.y0) / draw::line_height(M)) as usize;
             let size = if draw::lines(text, M, a.x1 - a.x0) <= room { M } else { S };
-            o.text(a, k.text, size, Align::Center, text);
+            o.text(a, INK, size, Align::Center, text);
         }
         Card::Value { value, unit, sentence } => {
-            let fits = |size| draw::width(size, value) <= WIDTH - 2 * k.side;
+            let fits = |size| draw::width(size, value) <= WIDTH - 2 * SIDE;
             if value.chars().all(|c| draw::has(XL, c)) && fits(XL) {
-                o.centered(96, 16, k.text, XL, value);
+                o.centered(96, 16, INK, XL, value);
             } else if fits(L) {
-                o.centered(150, k.side, k.text, L, value);
+                o.centered(150, SIDE, INK, L, value);
             } else {
-                o.heading(150, k.side, k.text, value);
+                o.heading(150, SIDE, INK, value);
             }
-            let tall = draw::width(M, unit) > WIDTH - 2 * k.side && draw::width(S, unit) > WIDTH - 2 * k.side;
-            o.heading(244, k.side, k.muted, unit);
+            let tall = draw::width(M, unit) > WIDTH - 2 * SIDE && draw::width(S, unit) > WIDTH - 2 * SIDE;
+            o.heading(244, SIDE, MUTED, unit);
             let a = Area::new(44, if tall { 330 } else { 312 }, WIDTH - 44, 464);
-            o.text(a, k.text, S, Align::Center, sentence);
+            o.text(a, INK, S, Align::Center, sentence);
         }
     }
     let n = o.n;

@@ -1,9 +1,8 @@
-use crate::draw::{self, Align};
+use crate::draw::Align;
 use crate::raster::Area;
-use crate::tokens::{DISPLAY_RADIUS, SAFE_BOTTOM, SAFE_MARGIN, SAFE_TOP, XL};
-use crate::{HEIGHT, WIDTH};
+use crate::profile::Profile;
 
-pub const MAX_PACKET: usize = 240;
+pub const MAX_PACKET: usize = 250;
 pub const HEADER: usize = 12;
 pub const MAX_BODY: usize = MAX_PACKET - HEADER;
 pub const MAX_TTL: u16 = 3600;
@@ -19,6 +18,9 @@ pub const HAPTIC: u8 = 6;
 
 pub const TAP: u8 = 1;
 pub const DRAG: u8 = 2;
+pub const LONG_PRESS: u8 = 4;
+pub const KEY: u8 = 8;
+pub const CROWN: u8 = 16;
 
 #[repr(u8)]
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -109,13 +111,13 @@ pub fn header(packet: &[u8]) -> Result<(Header, &[u8]), Reject> {
         return Err(Reject::BodyLength);
     }
     let drawing = matches!(kind, Kind::Full | Kind::Delta);
-    if drawing == (h.ttl == 0) || h.ttl > MAX_TTL {
-        return Err(Reject::Ttl);
-    }
     if !drawing && !body.is_empty() {
         return Err(Reject::BodyLength);
     }
-    if h.revision == 0 {
+    if drawing == (h.ttl == 0) || h.ttl > MAX_TTL {
+        return Err(Reject::Ttl);
+    }
+    if h.revision == 0 || (kind == Kind::Delta && h.base != 0 && h.revision <= h.base) {
         return Err(Reject::Revision);
     }
     if (kind == Kind::Delta) == (h.base == 0) {
@@ -152,17 +154,6 @@ pub fn ops(body: &[u8]) -> impl Iterator<Item = Op<'_>> {
     Ops(body).filter_map(|item| item.ok().and_then(|(code, p)| op(code, p).ok()))
 }
 
-fn inside_safe(a: Area, radius: i32) -> bool {
-    if a.x0 < SAFE_MARGIN || a.x1 > WIDTH - SAFE_MARGIN || a.y0 < SAFE_TOP || a.y1 > SAFE_BOTTOM {
-        return false;
-    }
-    let outer = DISPLAY_RADIUS - SAFE_MARGIN;
-    let r = radius.min((a.x1 - a.x0) / 2).min((a.y1 - a.y0) / 2);
-    let dx = (DISPLAY_RADIUS - (a.x0 + r)).max(a.x1 - r - (WIDTH - DISPLAY_RADIUS)).max(0);
-    let dy = (DISPLAY_RADIUS - (a.y0 + r)).max(a.y1 - r - (HEIGHT - DISPLAY_RADIUS)).max(0);
-    r >= outer || (dx == 0 || dy == 0) || (dx * dx + dy * dy <= (outer - r) * (outer - r))
-}
-
 pub fn op(code: u8, p: &[u8]) -> Result<Op<'_>, Reject> {
     let size = match code {
         TEXT => p.len().max(11),
@@ -178,77 +169,47 @@ pub fn op(code: u8, p: &[u8]) -> Result<Op<'_>, Reject> {
     let u = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]) as i32;
     let area = || {
         let (x, y, w, h) = (u(0), u(2), u(4), u(6));
-        if w == 0 || h == 0 || x + w > WIDTH || y + h > HEIGHT {
-            return Err(Reject::Bounds);
+        if w == 0 || h == 0 {
+            return Err(Reject::Value);
         }
         Ok(Area::new(x, y, x + w, y + h))
-    };
-    let point = |i: usize| {
-        let at = (u(i), u(i + 2));
-        if at.0 >= WIDTH || at.1 >= HEIGHT { Err(Reject::Bounds) } else { Ok(at) }
     };
     Ok(match code {
         TEXT => {
             let area = area()?;
             let (size, align) = (p[10] & 0x0F, p[10] >> 4);
-            if size > XL || align > 2 {
+            if size > 3 || align > 2 {
                 return Err(Reject::Value);
             }
-            if !inside_safe(area, 0) || area.y1 - area.y0 < draw::line_height(size) {
-                return Err(Reject::Bounds);
-            }
             let text = core::str::from_utf8(&p[11..]).map_err(|_| Reject::Text)?;
-            if text.chars().any(|c| c.is_control() || (size == XL && !draw::has(size, c))) {
+            if text.chars().any(char::is_control) {
                 return Err(Reject::Text);
             }
             let align = [Align::Left, Align::Center, Align::Right][align as usize];
             Op::Text { area, color: u(8) as u16, size, align, text }
         }
         RECT => {
-            let area = area()?;
-            let radius = p[10];
-            let screen = area.x0 == 0 && area.y0 == 0 && area.x1 == WIDTH && area.y1 == HEIGHT && radius == 0;
-            if !screen && !inside_safe(area, radius as i32) {
-                return Err(Reject::Bounds);
-            }
-            Op::Rect { area, color: u(8) as u16, radius }
+            Op::Rect { area: area()?, color: u(8) as u16, radius: p[10] }
         }
         LINE => {
             let width = p[10];
             if !(2..=64).contains(&width) {
                 return Err(Reject::Value);
             }
-            let (from, to) = (point(0)?, point(4)?);
-            let r = width as i32 / 2;
-            for at in [from, to] {
-                if !inside_safe(Area::new(at.0 - r, at.1 - r, at.0 + r, at.1 + r), r) {
-                    return Err(Reject::Bounds);
-                }
-            }
-            Op::Line { from, to, color: u(8) as u16, width }
+            Op::Line { from: (u(0), u(2)), to: (u(4), u(6)), color: u(8) as u16, width }
         }
         ARC => {
-            let (center, radius, start, sweep, width) = (point(0)?, u(4), u(6), u(8), p[12]);
+            let (center, radius, start, sweep, width) = ((u(0), u(2)), u(4), u(6), u(8), p[12]);
             if start >= 360 || sweep > 360 || !(2..=64).contains(&width) || radius < width as i32 {
                 return Err(Reject::Value);
-            }
-            let (x, y, r) = (center.0, center.1, radius);
-            if r > WIDTH || !inside_safe(Area::new(x - r, y - r, x + r, y + r), r) {
-                return Err(Reject::Bounds);
             }
             Op::Arc { center, radius, start, sweep, color: u(10) as u16, width }
         }
         TOUCH_ZONE => {
             let area = area()?;
             let (action, gestures) = (p[8], p[9]);
-            if gestures == 0 || gestures > TAP | DRAG {
+            if gestures == 0 || gestures > TAP | DRAG | LONG_PRESS | KEY | CROWN {
                 return Err(Reject::Value);
-            }
-            if area.x1 - area.x0 < MIN_TOUCH || area.y1 - area.y0 < MIN_TOUCH {
-                return Err(Reject::Zone);
-            }
-            if !inside_safe(area, 0) {
-                return Err(Reject::Bounds);
             }
             Op::Zone { area, action, gestures }
         }
@@ -261,13 +222,32 @@ pub fn op(code: u8, p: &[u8]) -> Result<Op<'_>, Reject> {
     })
 }
 
-pub fn check(body: &[u8]) -> Result<(), Reject> {
+fn inside(profile: &Profile, item: &Op) -> bool {
+    match *item {
+        Op::Text { area, .. } | Op::Zone { area, .. } => profile.holds(area, 0),
+        Op::Rect { area: a, radius, .. } => {
+            profile.holds(a, (radius as i32).min((a.x1 - a.x0) / 2).min((a.y1 - a.y0) / 2))
+        }
+        Op::Line { from, to, width, .. } => {
+            let reach = width as i32 / 2;
+            profile.holds_disc(from.0, from.1, reach) && profile.holds_disc(to.0, to.1, reach)
+        }
+        Op::Arc { center, radius, .. } => profile.holds_disc(center.0, center.1, radius),
+        Op::Haptic { .. } => true,
+    }
+}
+
+pub fn check_surface(profile: &Profile, body: &[u8]) -> Result<(), Reject> {
+    if !ops(body).all(|item| inside(profile, &item)) {
+        return Err(Reject::Bounds);
+    }
     let mut zones = [(Area::new(0, 0, 0, 0), 0u8); MAX_ZONES];
     let mut n = 0;
-    for item in Ops(body) {
-        let (code, p) = item?;
-        if let Op::Zone { area, action, .. } = op(code, p)? {
-            if n == MAX_ZONES || zones[..n].iter().any(|z| z.1 == action || z.0.meets(area)) {
+    for item in ops(body) {
+        if let Op::Zone { area, action, gestures } = item {
+            let small = area.x1 - area.x0 < MIN_TOUCH || area.y1 - area.y0 < MIN_TOUCH;
+            let clash = zones[..n].iter().any(|z| z.1 == action || z.0.meets(area));
+            if small || clash || gestures & !profile.inputs != 0 || n == MAX_ZONES {
                 return Err(Reject::Zone);
             }
             zones[n] = (area, action);
@@ -276,7 +256,7 @@ pub fn check(body: &[u8]) -> Result<(), Reject> {
     }
     for item in ops(body) {
         if let Op::Haptic { action, .. } = item
-            && !zones[..n].iter().any(|z| z.1 == action)
+            && (!profile.haptics || !zones[..n].iter().any(|z| z.1 == action))
         {
             return Err(Reject::Haptic);
         }
@@ -284,26 +264,40 @@ pub fn check(body: &[u8]) -> Result<(), Reject> {
     Ok(())
 }
 
-pub fn patch(stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<usize, Reject> {
-    let mut changes = Ops(delta);
-    let mut next = changes.next().transpose()?;
-    let mut n = 0;
-    for (index, item) in Ops(stored).enumerate() {
-        let (code, mut payload) = item?;
-        if let Some((new_code, p)) = next {
-            let (&at, rest) = p.split_first().ok_or(Reject::OpSize)?;
-            if at as usize == index {
-                if new_code != code {
-                    return Err(Reject::Index);
-                }
-                payload = rest;
-                next = changes.next().transpose()?;
-            } else if (at as usize) < index {
-                return Err(Reject::Index);
-            }
+pub fn check_ops(body: &[u8]) -> Result<(), Reject> {
+    Ops(body).try_for_each(|item| item.and_then(|(code, p)| op(code, p)).map(|_| ()))
+}
+
+pub fn check_changes(body: &[u8]) -> Result<(), Reject> {
+    let mut last = None;
+    for item in Ops(body) {
+        let (code, p) = item?;
+        let (&index, rest) = p.split_first().ok_or(Reject::OpSize)?;
+        op(code, rest)?;
+        if last.is_some_and(|last| last >= index) {
+            return Err(Reject::Index);
         }
+        last = Some(index);
+    }
+    Ok(())
+}
+
+pub fn patch(profile: &Profile, stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<usize, Reject> {
+    let change = |index: usize| {
+        Ops(delta).flatten().find(|(_, p)| p.first().is_some_and(|&at| at as usize == index))
+    };
+    let count = Ops(stored).count();
+    for (code, p) in Ops(delta).flatten() {
+        let index = *p.first().ok_or(Reject::OpSize)? as usize;
+        if index >= count || Ops(stored).flatten().nth(index).is_none_or(|(old, _)| old != code) {
+            return Err(Reject::Index);
+        }
+    }
+    let mut n = 0;
+    for (index, (code, old)) in Ops(stored).flatten().enumerate() {
+        let payload = change(index).map_or(old, |(_, p)| &p[1..]);
         let end = n + 2 + payload.len();
-        if end > MAX_BODY {
+        if end > MAX_BODY || HEADER + end > profile.max_payload as usize {
             return Err(Reject::TooLong);
         }
         out[n] = code;
@@ -311,27 +305,17 @@ pub fn patch(stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<us
         out[n + 2..end].copy_from_slice(payload);
         n = end;
     }
-    if next.is_some() {
-        return Err(Reject::Index);
-    }
-    check(&out[..n])?;
+    check_surface(profile, &out[..n])?;
     Ok(n)
 }
 
 pub const OUT_ACTION: u8 = 0xC1;
 pub const OUT_ACK: u8 = 0xC2;
 pub const OUT_ALIVE: u8 = 0xC3;
-
-pub fn action_frame(seq: u8, surface_id: u8, action_id: u8, gesture: u8, value: i8, revision: u16) -> [u8; 8] {
-    let [lo, hi] = revision.to_le_bytes();
-    [OUT_ACTION, seq, surface_id, action_id, gesture, value as u8, lo, hi]
-}
+pub const OUT_DECLARE: u8 = 0xC4;
+pub const OUT_UNPAIRED: u8 = 0xC5;
 
 pub fn ack_frame(seq: u8, packet: &[u8], status: Result<(), Reject>) -> [u8; 6] {
     let (id, lo, hi) = if packet.len() >= HEADER { (packet[2], packet[4], packet[5]) } else { (0, 0, 0) };
     [OUT_ACK, seq, id, lo, hi, status.err().map_or(0, |e| e as u8)]
-}
-
-pub fn alive_frame(seq: u8, surfaces: u8) -> [u8; 3] {
-    [OUT_ALIVE, seq, surfaces]
 }

@@ -9,9 +9,10 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use core::panic::PanicInfo;
 use core::ptr::null_mut;
-use openform_cards::deck::{Deck, Reaction};
+use openform_cards::port::{Host, Port};
 use openform_cards::raster::Surface;
-use openform_cards::{packet, HEIGHT, WIDTH};
+use openform_cards::seal::STATE;
+use openform_cards::{tokens, HEIGHT, MAILBOX, WIDTH};
 
 const TICK_MS: u32 = 100;
 const POLL_TICKS: u8 = 3;
@@ -25,10 +26,39 @@ struct App {
     finger: bool,
     poll: u8,
     probe: u8,
-    seq: u8,
     last_ms: u32,
-    deck: Deck,
-    inbox: [u8; api::MSG_IN_MAX as usize],
+    port: Port,
+    inbox: [u8; MAILBOX],
+}
+
+struct Watch(&'static Wp1Api);
+
+impl Host for Watch {
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        (self.0.msg_stream)(bytes.as_ptr(), bytes.len() as u32) == 0
+    }
+
+    fn save(&mut self, state: &[u8]) -> bool {
+        (self.0.store_save)(state.as_ptr(), state.len() as u32) == 0
+    }
+
+    fn erase(&mut self) {
+        let _ = (self.0.store_save)([0; STATE].as_ptr(), STATE as u32);
+        let _ = (self.0.store_save)([0; STATE].as_ptr(), 0);
+    }
+
+    fn buzz(&mut self, strength: u8) {
+        let _ = (self.0.motor_buzz)(strength as u32, 0);
+    }
+
+    fn battery(&mut self) -> (u8, u8) {
+        let mut out = api::BatteryInfo { percent: 0, charging: 0, mv: 0 };
+        if (self.0.read_battery)(&mut out) == 0 { (out.percent, out.charging) } else { (255, 0) }
+    }
+
+    fn firmware(&mut self) -> [u8; 4] {
+        if self.0.abi_minor >= 5 { self.0.firmware } else { [0; 4] }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -37,7 +67,7 @@ pub extern "C" fn app_main(
     api_ptr: *const Wp1Api,
     root: Obj,
     msg_id: u8,
-    _msg_data: *mut u8,
+    msg_data: *mut u8,
     app_ctx: *mut *mut c_void,
 ) -> i32 {
     if api_ptr.is_null() || app_ctx.is_null() {
@@ -57,6 +87,18 @@ pub extern "C" fn app_main(
             }
             0
         }
+        api::MSG_VIEW_KEY => {
+            let st = unsafe { *app_ctx } as *mut App;
+            if st.is_null() {
+                return 0;
+            }
+            let s = unsafe { &mut *st };
+            let consumed = s.port.key(&mut Watch(api), msg_data as usize as u32);
+            if consumed {
+                draw(s);
+            }
+            consumed as i32
+        }
         _ => 0,
     }
 }
@@ -66,7 +108,7 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
     if raw.is_null() {
         return -12;
     }
-    let back = (api.panel_create)(root, 0, 0, WIDTH, HEIGHT, 0, 0);
+    let back = (api.panel_create)(root, 0, 0, WIDTH, HEIGHT, tokens::CANVAS, 0);
     let canvas = if back.is_null() { null_mut() } else { (api.canvas_create)(back, 0, 0, WIDTH as u16, HEIGHT as u16) };
     let px = if canvas.is_null() { null_mut() } else { (api.canvas_pixels)(canvas) };
     if px.is_null() {
@@ -76,7 +118,12 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         (api.free)(raw as *mut u8);
         return -12;
     }
+    let mut state = [0u8; STATE + 1];
+    let n = (api.store_load)(state.as_mut_ptr(), state.len() as u32).clamp(0, state.len() as i32) as usize;
+    let port = Port::new(&state[..n]);
+    state.fill(0);
     unsafe {
+        core::ptr::addr_of_mut!((*raw).port).write(port);
         core::ptr::addr_of_mut!((*raw).api).write(api);
         core::ptr::addr_of_mut!((*raw).canvas).write(canvas);
         core::ptr::addr_of_mut!((*raw).page).write(Surface::new(px, WIDTH, HEIGHT));
@@ -84,7 +131,6 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         core::ptr::addr_of_mut!((*raw).finger).write(false);
         core::ptr::addr_of_mut!((*raw).poll).write(0);
         core::ptr::addr_of_mut!((*raw).probe).write(0);
-        core::ptr::addr_of_mut!((*raw).seq).write(0);
         core::ptr::addr_of_mut!((*raw).last_ms).write(0);
         *app_ctx = raw as *mut c_void;
     }
@@ -94,7 +140,7 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         return rc;
     }
     let _ = (api.msg_poll)(s.inbox.as_mut_ptr(), s.inbox.len() as u32);
-    probe(s);
+    s.port.alive(&mut Watch(api));
     draw(s);
     s.timer = (api.timer_create)(on_tick, TICK_MS, raw as Obj);
     if s.timer.is_null() {
@@ -115,38 +161,12 @@ fn close(api: &Wp1Api, raw: *mut App) {
 }
 
 fn draw(s: &mut App) {
-    s.deck.render(&mut s.page);
+    s.port.render(&mut s.page);
     (s.api.canvas_flush)(s.canvas);
 }
 
 fn last_run(timer: Obj) -> u32 {
     unsafe { *(timer as *const u32).add(1) }
-}
-
-fn send(s: &mut App, bytes: &[u8]) -> i32 {
-    s.seq = s.seq.wrapping_add(1);
-    (s.api.msg_stream)(bytes.as_ptr(), bytes.len() as u32)
-}
-
-fn probe(s: &mut App) -> bool {
-    let frame = packet::alive_frame(s.seq, s.deck.count());
-    let up = send(s, &frame) == 0;
-    s.deck.set_link(up)
-}
-
-fn react(s: &mut App, r: Reaction) {
-    if r.buzz != 0 {
-        let _ = (s.api.motor_buzz)(r.buzz as u32, 0);
-    }
-    if let Some(e) = r.event {
-        let frame = packet::action_frame(s.seq, e.surface_id, e.action_id, e.gesture, e.value, e.revision);
-        if send(s, &frame) != 0 {
-            s.deck.set_link(false);
-        }
-    }
-    if r.redraw {
-        draw(s);
-    }
 }
 
 extern "C" fn on_touch(sample: *const TouchSample, user: Obj) {
@@ -155,8 +175,9 @@ extern "C" fn on_touch(sample: *const TouchSample, user: Obj) {
     }
     let (s, t) = unsafe { (&mut *(user as *mut App), &*sample) };
     s.finger = t.state != api::TOUCH_UP;
-    let r = s.deck.touch(t.state, t.x as i32, t.y as i32);
-    react(s, r);
+    if s.port.touch(&mut Watch(s.api), t.state, t.x as i32, t.y as i32) {
+        draw(s);
+    }
 }
 
 extern "C" fn on_tick(timer: Obj) {
@@ -169,12 +190,12 @@ extern "C" fn on_tick(timer: Obj) {
     }
     let s = unsafe { &mut *st };
     let now = last_run(timer);
-    let mut redraw = s.deck.tick(now.wrapping_sub(s.last_ms).max(TICK_MS));
+    let mut redraw = s.port.tick(&mut Watch(s.api), now.wrapping_sub(s.last_ms).max(TICK_MS));
     s.last_ms = now;
     s.probe += 1;
     if s.probe >= PROBE_TICKS {
         s.probe = 0;
-        redraw |= probe(s);
+        redraw |= s.port.alive(&mut Watch(s.api));
     }
     s.poll += 1;
     if s.poll >= POLL_TICKS && !s.finger {
@@ -192,11 +213,7 @@ fn receive(s: &mut App) -> bool {
         return false;
     }
     let n = (n as usize).min(s.inbox.len());
-    let status = s.deck.receive(&s.inbox[..n]);
-    let frame = packet::ack_frame(s.seq, &s.inbox[..n], status);
-    let linked = send(s, &frame) == 0;
-    let changed = s.deck.set_link(linked);
-    status.is_ok() || changed
+    s.port.message(&mut Watch(s.api), &s.inbox[..n])
 }
 
 #[panic_handler]

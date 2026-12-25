@@ -1,0 +1,15 @@
+[package]
+name = "openform-cards-host"
+description = "The watch code of openform-cards as a library for this machine, for tests and the simulator"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+openform-cards = { path = ".." }
+
+[lib]
+name = "ofc_host"
+crate-type = ["cdylib"]
+test = false
+bench = false
