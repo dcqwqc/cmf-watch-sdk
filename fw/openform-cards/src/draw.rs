@@ -215,10 +215,16 @@ pub fn op(s: &mut Surface, item: Op) {
     }
 }
 
-pub fn dim(s: &mut Surface, area: Area) {
+pub fn dim(s: &mut Surface, area: Area, radius: i32) {
     let a = area.cut(WIDTH, HEIGHT);
+    let r = radius.min((a.x1 - a.x0 - 1) / 2).min((a.y1 - a.y0 - 1) / 2).max(0);
     for y in a.y0..a.y1 {
         for x in a.x0..a.x1 {
+            let dx = (a.x0 + r - x).max(x - (a.x1 - 1 - r)).max(0);
+            let dy = (a.y0 + r - y).max(y - (a.y1 - 1 - r)).max(0);
+            if dx * dx + dy * dy > r * r {
+                continue;
+            }
             unsafe {
                 let p = s.px.add((y * WIDTH + x) as usize);
                 *p -= (*p >> 2) & 0x39E7;

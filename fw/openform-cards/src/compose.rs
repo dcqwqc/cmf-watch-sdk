@@ -286,7 +286,7 @@ pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, bu
             }
             let tall = draw::width(M, unit) > WIDTH - 2 * k.side && draw::width(S, unit) > WIDTH - 2 * k.side;
             o.heading(244, k.side, k.muted, unit);
-            let a = Area::new(44, if tall { 322 } else { 312 }, WIDTH - 44, 464);
+            let a = Area::new(44, if tall { 330 } else { 312 }, WIDTH - 44, 464);
             o.text(a, k.text, S, Align::Center, sentence);
         }
     }

@@ -275,14 +275,19 @@ impl Deck {
                 }
                 let p = self.press;
                 if p.active && p.zone && (!p.moved || p.gestures & DRAG != 0) {
-                    draw::dim(s, Area::new(p.area.0, p.area.1, p.area.2, p.area.3));
+                    let area = Area::new(p.area.0, p.area.1, p.area.2, p.area.3);
+                    let shape = packet::ops(&c.body[..c.len as usize]).find_map(|op| match op {
+                        Op::Rect { area: a, radius, .. } if (a.x0, a.y0, a.x1, a.y1) == p.area => Some(radius as i32),
+                        _ => None,
+                    });
+                    draw::dim(s, area, shape.unwrap_or(WIDTH));
                 }
             }
             Some(_) => notice(s, tokens::TEXT_EXPIRED),
             None => notice(s, if self.link { tokens::TEXT_EMPTY } else { tokens::TEXT_NO_CONNECTION }),
         }
         if !self.link && self.shown_card().is_some() {
-            draw::dim(s, screen);
+            draw::dim(s, screen, 0);
             let pill = Area::new(130, 8, WIDTH - 130, 50);
             draw::rect(s, pill, skin.warn, 255);
             let label = Area::new(130, 10, WIDTH - 130, 10 + draw::line_height(S));
