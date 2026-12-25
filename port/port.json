@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "id": "cmf-watch-pro",
+  "name": "CMF Watch Pro",
+  "maker": "CMF by Nothing",
+  "models": [
+    {
+      "id": "D395",
+      "firmware": [
+        "11.0.0.57"
+      ]
+    }
+  ],
+  "role": "micro-surface-client",
+  "access": "hosted",
+  "code": {
+    "repository": null,
+    "commit": null,
+    "licence": null,
+    "note": "The port exists only as a local branch. Publishing it needs the owner."
+  },
+  "maintainer": "dcqwqc",
+  "capabilities": {
+    "screen": {
+      "control": "shared",
+      "evidence": "measured",
+      "on": {
+        "model": "D395",
+        "firmware": "11.0.0.57",
+        "date": "2026-12-25"
+      }
+    },
+    "touch": {
+      "control": "shared",
+      "evidence": "simulated"
+    },
+    "side_button": {
+      "control": "shared",
+      "evidence": "simulated"
+    },
+    "vibration": {
+      "control": "shared",
+      "evidence": "simulated"
+    },
+    "battery_level": {
+      "control": "shared",
+      "evidence": "measured",
+      "on": {
+        "model": "D395",
+        "firmware": "11.0.0.57",
+        "date": "2026-12-25"
+      }
+    },
+    "app_storage": {
+      "control": "shared",
+      "evidence": "simulated"
+    },
+    "motion": {
+      "control": "unavailable"
+    },
+    "heart_rate": {
+      "control": "unavailable"
+    },
+    "clock": {
+      "control": "unavailable"
+    },
+    "microphone": {
+      "control": "unavailable"
+    },
+    "speaker": {
+      "control": "unavailable"
+    },
+    "gps": {
+      "control": "unavailable"
+    },
+    "watch_face": {
+      "control": "unavailable"
+    },
+    "notifications": {
+      "control": "unavailable"
+    },
+    "wake_up": {
+      "control": "unavailable"
+    }
+  },
+  "steps": [
+    {
+      "kind": "firmware",
+      "does": "Adds a small doorway to the original firmware.",
+      "undo": "A restore image with the original firmware exists and was checked without a watch.",
+      "undo_tried": false,
+      "risk": "A failed or interrupted update can leave the watch unusable. The watch is sealed."
+    },
+    {
+      "kind": "loader",
+      "does": "Adds the loader that starts apps and opens OpenForm by itself.",
+      "undo": "Delete the loader file over Bluetooth, or install the earlier loader again.",
+      "undo_tried": false,
+      "risk": "If the loader fails to start, the watch shows a fallback screen and its original functions stay."
+    },
+    {
+      "kind": "app",
+      "does": "Installs the OpenForm app in an app slot.",
+      "undo": "Unpair, then delete the app over Bluetooth.",
+      "undo_tried": false,
+      "risk": "A crash closes the app. Deleting without unpairing leaves the link keys on the watch."
+    }
+  ],
+  "leave": "Press the side button twice quickly.",
+  "limits": [
+    "This version of the app has only run in a simulator. An earlier demo showed cards on the real watch.",
+    "Someone nearby can still install or replace apps on the watch without asking, and a replaced app can read the link keys.",
+    "A single press leaves only when no Bluetooth host is connected, and the maker's phone app counts as one.",
+    "Nothing checks the firmware version before installing. The version the app reports is the one the loader was built for.",
+    "The watch face, waking up, notifications and the button outside the app belong to the original firmware."
+  ],
+  "confirmations": []
+}
