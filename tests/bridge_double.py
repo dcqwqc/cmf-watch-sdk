@@ -1,5 +1,3 @@
-"""Stand-ins for the phone's Watch Bridge app and the watch behind it (tests/test_watchbridge.py)."""
-
 import asyncio
 import contextlib
 import os
@@ -148,7 +146,6 @@ async def python_bridge(watch: FakeWatch, public_key, auth_seconds: float):
 
 @contextlib.asynccontextmanager
 async def jvm_bridge(classes: str, key_der_path, watch: FakeWatch, auth_seconds: float):
-    """The app's own Server, AllowList and framing on the JVM; only the GATT link is the fake watch."""
     java = os.path.join(os.environ.get("JAVA_HOME", os.path.expanduser("~/.local/opt/jdk-17.0.20.1+1")), "bin/java")
     process = await asyncio.create_subprocess_exec(
         java, "-cp", classes, "dev.openform.watchbridge.JvmBridge", str(key_der_path), str(int(auth_seconds * 1000)),

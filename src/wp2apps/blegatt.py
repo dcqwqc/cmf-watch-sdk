@@ -80,8 +80,6 @@ async def read_bridge_frame(reader) -> tuple[int, bytes]:
 
 
 class BridgeGatt:
-    """Gatt over the phone's Watch Bridge app: one request at a time, notifications in between."""
-
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
         self.client = self
