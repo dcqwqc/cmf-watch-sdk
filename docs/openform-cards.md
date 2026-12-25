@@ -1,173 +1,153 @@
-# Openform watch cards: packet contract v0.1 (CMF Watch Pro 1, 410 x 502)
+# OpenForm on the CMF Watch Pro 1 (`D395`, `11.0.0.57`)
 
-`fw/openform-cards` draws ADR 0052 Surface Packets. This is what a bridge needs to talk to it. Vectors:
-`tests/fixtures/cards/vectors.json`.
+The app draws what OpenForm sends and nothing of its own design. This page is what an adapter needs to talk to it.
 
-State: built for the watch and exercised on a host. **Never run on a watch or in the firmware emulator.**
+State: built for the watch and tested on a computer. **This version has never run on the watch or in a firmware
+emulator.**
 
-Everything marked **[proposal]** is a choice ADR 0052 leaves open. It needs the owner's decision.
+| Part | Where |
+|---|---|
+| Watch app | `fw/openform-cards` |
+| Loader that starts it | `fw/wp1-loader` (ABI 1.5) |
+| Host end of the link | `src/wp2apps/wp1_link.py` |
+| Pair and unpair | `scripts/openform-pair.py` |
+| Simulator | `src/wp2apps/wp1_cards.py` |
+| Build both packages | `scripts/build-openform` |
 
-## Read first: the transport is not safe for private content
+## Packets
 
-The WP1 custom channel `0x90A5` (`fw/wp1-stub/src/ble.rs`) is plaintext and unauthenticated. ADR 0052 requires a
-per-link pairing key that authenticates the link and an integrity check on each packet. Neither exists on this path:
-any BLE client that connects can show content, and the same stub lets it install apps. Send synthetic or harmless
-content only until the channel is sealed (a stub change).
+The watch reads the platform's `surface-packet-v0.1`: envelope, ops, delta, receiver rules, profile rules and action
+event are defined there. A copy of its `vectors.json` runs against the watch code
+(`tests/fixtures/cards/surface-packet-v0.1.json`), and a test fails when the copy and the platform differ. What this
+client adds:
 
-## Declared capabilities (ADR 0052 section 2)
+- Eight surfaces, shown in ascending `surface_id`, changed by a sideways swipe. A ninth replaces an expired one that
+  is not on screen, else the status is `deck-full`.
+- A tap needs a finger that moves at most 16 px. A drag sends one step per 40 px on release, up positive.
+- One font, four steps of 18, 24, 30 and 36 px lines. A character it lacks shows as `?`. It has ASCII, Latin-1 and
+  `–—…„“”‚‘’€−`.
+- Content lives in RAM only. Leaving the app or restarting the watch clears it.
+- Long press and crown are not declared. The watch has no crown.
+
+Status in an acknowledgement: 0 ok, 1 short, 2 too-long, 3 version, 4 kind, 5 flags, 6 body-length, 7 ttl,
+8 revision, 9 base-revision, 10 opcode, 11 overrun, 12 op-size, 13 bounds, 14 value, 15 text, 16 zone, 17 haptic,
+18 index, 19 deck-full.
+
+## Declaration
+
+The host sends the one byte `E0`; the watch answers with `C4`, and also sends it after pairing and after the first
+press of the side button. `wp1_link.declaration` turns it into the SDK's `ClientProfile`. The fixed values are all in
+`fw/openform-cards/src/profile.rs`.
 
 | Field | Value |
 |---|---|
-| `viewport` | 410 x 502, about 330 ppi |
-| `shape` | `rect { corner_radius: 100 }` **[proposal]**: not measured on the panel |
-| `color_depth` | 16 bit, RGB565 |
+| `viewport` | 410 x 502, 330 ppi |
+| `shape` | `rect`, corner radius 100 (assumed, not measured) |
+| `color_depth` | color, 16 bit |
 | `refresh` | continuous |
-| `input` | `tap`, `drag` (vertical) |
-| `max_payload_bytes` | 240 |
-| `haptics` | present |
-| `sensors` | absent for surfaces |
-| `scalable_text` | absent |
+| `input` | `tap`, `drag`, and `key` once the firmware has delivered a press to the app |
+| `max_payload_bytes` | 219: a 240 byte message minus 21 bytes of seal |
+| `haptics` | yes |
+| `sensors` | none |
+| `scalable_text` | no |
+| safe area | margin 12, top 56, bottom 30 |
 
-## Downlink: one packet per mailbox message
+It also carries battery percent (255: unknown), charging, app version and firmware version.
 
-The host writes the packet to the mailbox (`Wp1BleClient.send_raw`). One packet is one message: no fragmentation
-**[proposal]**, because the mailbox holds one message of at most 240 bytes and every message is a flash write.
+## Messages
 
-All integers are little-endian.
+One message per mailbox write on `0x90A5`; notifications come back on the same command. All integers little-endian.
 
-| Bytes | Field | Rule |
-|---|---|---|
-| 0 | `version` | `0x01` |
-| 1 | `kind` | `1` full, `2` delta, `3` clear, `4` expire **[proposal: numbers]** |
-| 2 | `surface_id` | 0..255. The deck shows surfaces in ascending id order |
-| 3 | `flags` | 0 |
-| 4-5 | `revision` | 1..65535. 0 is rejected **[proposal]** |
-| 6-7 | `base_revision` | delta: non-zero. Otherwise 0 |
-| 8-9 | `ttl_secs` | full and delta: 1..3600. clear and expire: 0 **[proposal]** |
-| 10-11 | `body_len` | exactly the bytes that follow, at most 228. 0 for clear and expire |
-| 12.. | body | ops: `opcode u8, length u8, payload` |
+| Host to watch | Bytes |
+|---|---|
+| surface packet | as the platform defines it |
+| declare | `E0` |
+| start pairing | `E1`, salt (16), proof (16) |
+| unpair | `E2` |
 
-**`length` is one byte [proposal].** No payload that fits 228 bytes needs two, and it saves a byte per op.
-
-A packet is taken whole or not at all. A rejected packet leaves the deck exactly as it was.
-
-## Ops
-
-`box` is `x u16, y u16, w u16, h u16` in pixels, `w` and `h` non-zero, inside the viewport. `color` is RGB565 u16.
-Payload layouts are **[proposal]**: fixed fields first, resolved values only, no padding.
-
-| Op | Name | Payload | Bytes |
-|---|---|---|---|
-| `0x01` | Text | box, color, `style u8`, UTF-8 (may be empty) | 11 + n |
-| `0x02` | Rect | box, color, `radius u8` | 11 |
-| `0x03` | Line | `x0, y0, x1, y1 u16`, color, `width u8` 2..64 | 11 |
-| `0x04` | Arc | `cx, cy, r, start, sweep u16`, color, `width u8` 2..64 | 13 |
-| `0x05` | TouchZone | box, `action_id u8`, `gestures u8` (1 tap, 2 drag, 3 both) | 10 |
-| `0x06` | Haptic | `action_id u8`, `strength u8` 1..255 | 2 |
-
-- **Text.** `style` low nibble: face 0..3, high nibble: align 0 left, 1 centre, 2 right. The client has one baked
-  font, so a face stands for a type size: 0 = 32 px (line 38), 1 = 44 px (line 52), 2 = 64 px (line 76),
-  3 = 128 px (line 153), digits and ` :.,+-−°%` only. Faces 1 and 2 also hold the icons `⏵ ⏸ ⏮ ⏭`. `h` must be at
-  least one line. The client wraps at spaces (inside a word only if the word is wider than the box), draws as many
-  lines as `h` holds, ends the last one with `…` if text is left, and never draws outside the box. Characters:
-  ASCII, `ÄÖÜäöüßéèà€°·×–—−…„“”‚‘’`; anything else shows as `?` (face 3 rejects instead). Control characters and
-  broken UTF-8 reject the packet. No newline.
-- **Arc.** `r` is the outer radius, at least `width`. Degrees clockwise from 12 o'clock, `start` 0..359, `sweep`
-  0..360, round ends. `sweep` 0 draws nothing.
-- **Line.** Round ends, `width / 2` (rounded down) to each side.
-- **TouchZone.** At least 44 x 44. At most 8, `action_id` unique, no overlap.
-- **Haptic.** Played when a finger lands on the zone with the same `action_id`. It must name a zone of the surface.
-
-## Where content may be
-
-Inside the display shape inset by 12 px, with the top 56 px and the bottom 30 px kept for the client (offline mark,
-page dots): `12 <= x <= 398`, `56 <= y <= 472`, corner radius 88 around centres 100 px from the display edges.
-
-For a box with corner radius `r` (0 for Text and TouchZone; limited to half the shorter side):
-
-```text
-dx = max(100 - (x0 + r), (x1 - r) - 310, 0)
-dy = max(100 - (y0 + r), (y1 - r) - 402, 0)
-inside = r >= 88 or dx == 0 or dy == 0 or dx² + dy² <= (88 - r)²
-```
-
-A Line is checked as a box of side `2 * (width / 2)` with that radius around each end; an Arc as a box of side `2r`
-with radius `r`. The one exception: a Rect `0, 0, 410, 502` with radius 0 is a background.
-
-## Delta [proposal]
-
-A delta replaces ops of the displayed surface in place. Each op in its body is `opcode, length, index u8, payload`:
-`index` counts the ops of the stored surface from 0, the opcode must equal the stored one, indices rise strictly, and
-`length` includes the index byte. The result is checked like a full packet and must fit 228 bytes. Adding or removing
-ops needs a `full` (an empty Text or a sweep of 0 hides one). An empty delta only renews `ttl_secs`.
-
-Why: no ids in the ops, nothing to merge, a handful of lines on the client, and the common change (a value, a
-progress arc) is small.
-
-A delta is dropped with `base-revision` when the surface is unknown or expired or `base_revision` is not its
-revision; the bridge then sends a `full`. `revision` must be greater than the stored one. A `full` is accepted with
-any revision **[proposal]**, so after 65535 the bridge sends a `full` with revision 1.
-
-## Lifetime
-
-- `ttl_secs` counts down on the watch. At 0, or on `expire`, the content is wiped and the card reads "Expired".
-  `clear` removes the card. Both are accepted with any non-zero revision, and for an unknown id they do nothing.
-- Eight surfaces. A ninth takes the place of an expired one that is not on screen, else `deck-full`.
-- Content is held in RAM only; leaving the app or a reboot clears the deck (ADR 4.7).
-- A message still in the mailbox survives on flash. The app throws it away when it opens, so it cannot appear hours
-  later with a fresh TTL. The bytes stay on flash until then.
-- Link down (a notification could not be sent): the surface stays, dimmed, marked "Offline". Actions are off and
-  nothing is queued. The watch sees only the BLE link, so a bridge that died while the link is up goes unnoticed
-  until the TTL ends.
-
-## Uplink [proposal]
-
-Notifications on `0x90A5`, `WP1M` + one of these (`Wp1BleClient.events` delivers the part after `WP1M`). `seq` rises
-by one per frame and wraps. **Drop a frame whose `seq` equals the previous one**: the host stack can deliver a
-notification twice, and a doubled action would toggle a lamp twice.
-
-| Frame | Bytes |
+| Watch to host | Bytes |
 |---|---|
 | action | `C1, seq, surface_id, action_id, gesture, value i8, revision u16` |
-| ack | `C2, seq, surface_id, revision u16, status u8` |
-| alive | `C3, seq, surfaces u8`: on open and every 2 s; surfaces with live content |
+| acknowledgement | `C2, seq, surface_id, revision u16, status` |
+| alive | `C3, seq, live surfaces, next expected counter u32`: on opening and every 2 s |
+| declaration | `C4, seq, …` (see `wp1_link.declaration`) |
+| unpaired | `C5, seq` |
 
-The ADR's four event bytes are `surface_id, action_id, gesture, value`; `revision` is the one on screen. `gesture`:
-1 tap (`value` 0), 2 drag (`value` = one step per 40 px, up positive, sent once on release).
+Once paired, every message in both directions is one of these inside the seal.
 
-`status`: 0 ok, 1 short, 2 too-long, 3 version, 4 kind, 5 flags, 6 body-length, 7 ttl, 8 revision, 9 base-revision,
-10 opcode, 11 overrun, 12 op-size, 13 bounds, 14 value, 15 text, 16 zone, 17 haptic, 18 index, 19 deck-full.
-`surface_id` and `revision` are copied from the packet (0 if shorter than a header).
+## Sealed link
 
-## Bridge rules
+`D0`, counter (u32), ciphertext, tag (16). ChaCha20-Poly1305; the first five bytes are the associated data; the nonce
+is eight zero bytes and the counter. Each direction has its own key, HKDF-SHA256 of the pairing code (as ASCII) with
+the host's salt and the info `openform micro-surface link 1 down` or `… up`. The pairing proof is the tag of an empty
+message under the down key with counter 0 and the associated data `openform micro-surface pair 1`.
 
-1. Send only after an `alive`: the mailbox is shared, and whichever app is open takes the message.
-2. One packet in flight. No ack in time: clear the mailbox (`MSG` subcommand `0x03`) and send a `full`.
-3. `alive` with fewer surfaces than the bridge holds, `base-revision`, or a reconnect: send `full`.
-4. Refuse an action whose `revision` is not the current one.
-5. Send on change only. Every packet programs flash; do not stream progress once a second.
-6. Honour lock-screen privacy; the watch has no wear or lock detection.
+A receiver takes only a counter above the last one it took. The watch writes a ceiling to flash before it uses
+counters (every 256 received, every 4096 sent) and continues at the ceiling after a restart; the host reads the
+watch's next expected counter from `alive`. If the flash write fails, nothing is sent or accepted. A damaged key file
+means: show nothing, accept nothing but a new pairing.
 
-## Reference card compiler
+**Random numbers.** No trustworthy random source is documented for this firmware, so the watch makes none. The host
+makes the pairing code (20 symbols of 16, 80 bit) and the salt; the watch only derives keys from what is typed.
 
-`src/compose.rs` turns card data into `full` packets using `src/tokens.rs`, with the client's own font metrics. It is
-the source of the golden pictures; the watch app does not call it. Its action ids: 1 primary (play, lamp, recipe
-timer), 2 previous or less, 3 next or more. Player and timer packets run near 220 of 240 bytes, so a long title can
-be cut by the byte limit, and a subtitle left out, while the screen still has room.
+### Pairing and unpairing
+
+```bash
+uv run --locked python scripts/openform-pair.py pair
+uv run --locked python scripts/openform-pair.py unpair
+```
+
+`pair` shows a code; type it on the watch. The screen closes after three minutes or five wrong codes. `unpair` erases
+the key on both sides. Without the computer: hold a still finger on the watch for five seconds while no card is shown.
+If the computer lost its key file, do that and pair again. The keys are in
+`~/.config/openform/watch-link.json`, readable by the owner only.
+
+### Threat model
+
+The seal protects content and actions against someone who listens to or writes into the Bluetooth link while the
+genuine app runs: they can neither read, forge nor replay a message, and learning the salt and proof leaves 80 bits to
+guess. It does not protect against someone nearby who uses the firmware's custom commands, which need no
+authentication: they can read battery, motion, heart rate and the list of installed apps (`0x90A0`), install or
+replace any app and the loader (`0x90A1`), delete them (`0x90A2`), buzz (`0x90A3`), open the app area (`0x90A4`) and
+overwrite or clear the mailbox (`0x90A5`). Whoever installs code can read the key file, decrypt recorded traffic (there
+is no forward secrecy), show false content, imitate the pairing screen to learn a new code, or leave a loader that does
+not start. While the watch is unpaired or shows a damaged state, anyone can put the code screen up, and while it is
+unpaired anyone can show content. Anyone can stop the link. Someone holding the watch can unpair it or read its flash.
+After any suspicion: remove the app and the loader, install both again and pair again. Closing this needs
+authenticated install commands, which is a firmware change.
+
+## Side button
+
+| Press | What happens |
+|---|---|
+| Short, while a Bluetooth host is connected | `key` event (value 1) with the revision on screen, sent 450 ms later; `action_id` is the surface's first zone that lists `key`, else 0 |
+| Twice within 450 ms | leaves to the list of apps, nothing is sent |
+| Short, with no host connected, or on the code screen | leaves |
+| Hold | not handled: the documents name no hold code for this firmware. The maker's power-off and reset holds are untouched |
+
+"Connected" means any Bluetooth connection, the maker's phone app included. The double press is the sure way out.
+
+## Opening and leaving
+
+The loader starts the app named `OpenForm` when the app area opens (`wp2apps wp1 open` does that too). The list of
+apps is shown instead after leaving, after a crash within ten seconds of the start, after a start that failed, and on
+an opening within ten seconds after the firmware closed the running app.
+
+## Own marks
+
+The connection sentence before pairing, the code screen, page dots, `Offline` with dimmed content while the link is
+down (nothing is queued) and `Expired`. Colours are Openform Dark neutrals, generated by
+`scripts/openform-tokens.py` into `tokens.rs`.
 
 ## Trying it without a watch
 
 ```bash
+uv run --locked python -m unittest tests.test_wp1_port tests.test_wp1_cards
+(cd fw && cargo test -p wp1-loader --target x86_64-unknown-linux-gnu)
 PYTHONPATH=src python3 -m wp2apps.wp1_cards --simulate scenarios.json --out out/
-PYTHONPATH=src python3 -m unittest tests.test_wp1_cards
 ```
 
-A scenario is `{"name": …, "skin": 0, "steps": [["packet", HEX], ["tick", ms], ["link", false], ["tap", x, y],
-["hold", x, y], ["swipe", x0, y0, x1, y1]]}`. `OFC_BLESS=1` rewrites the golden pictures and vectors.
-The font is rebuilt with `python3 scripts/bake-card-font.py --icon-font <Material Symbols Rounded TTF>`.
-
-## Vectors
-
-A JSON list. Each entry: put the packets in `before` on an empty watch, then send `packet`. `result` is `ok` or the
-rejection name (the `status` list above), `ack` is the watch's answer with `seq` 0, and `decoded` (only for `ok`)
-is what the client read from the packet. A rejected packet must leave the picture unchanged.
+A scenario is `{"name": …, "steps": [["packet", HEX], ["tick", ms], ["link", false], ["tap", x, y], ["hold", x, y],
+["swipe", x0, y0, x1, y1]]}`. `OFC_BLESS=1` rewrites the golden pictures. The font is rebuilt with
+`python3 scripts/bake-card-font.py`. `wp1_cards.compose` makes example cards for setup and tests; the watch app has no
+card layouts.

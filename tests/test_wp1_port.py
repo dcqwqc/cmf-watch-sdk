@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
 import os
 from pathlib import Path
 import random
 import re
+import tempfile
 import unittest
+from unittest import mock
 
 from PIL import Image, ImageChops
 
@@ -314,6 +318,51 @@ class OwnScreens(unittest.TestCase):
         port.message(wl.HostLink(CODE, lambda _: None).pair_message())
         type_code(port, CODE[:6])
         self.check(port, "pairing")
+
+
+class Phone:
+    """The BLE client the pairing script uses, wired to the app, with the owner typing the code."""
+
+    def __init__(self, port: cards.Port):
+        self.port, self.events, self.opened = port, asyncio.Queue(), 0
+
+    def hear(self, messages: list[bytes]):
+        for message in messages:
+            self.events.put_nowait(message)
+
+    async def open_apps(self):
+        self.opened += 1
+        self.hear(self.port.alive())
+
+    async def send_raw(self, data: bytes):
+        self.hear(self.port.message(data))
+        if data[0] == wl.PAIR:
+            self.hear(type_code(self.port, CODE))
+
+
+class PairingScript(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("openform_pair", ROOT / "scripts/openform-pair.py")
+        self.script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.script)
+        self.script.ALREADY_OPEN_SECONDS = 0.01
+
+    def test_pair_then_unpair_leaves_no_key_behind(self):
+        port, said = cards.Port(), []
+        phone = Phone(port)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(wl, "new_code", lambda: CODE):
+            path = Path(folder) / "link.json"
+            asyncio.run(self.script.pair(phone, path, said.append))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(said[-1])["app_version"], 2)
+            self.assertEqual(len(port.state()), 84)
+            with self.assertRaises(SystemExit):
+                port.alive()
+                phone = Phone(port)
+                asyncio.run(self.script.pair(phone, path, said.append))
+            phone = Phone(port)
+            asyncio.run(self.script.unpair(phone, path, said.append))
+            self.assertEqual((port.state(), path.exists(), phone.opened), (b"", False, 1))
 
 
 class Declaration(unittest.TestCase):
