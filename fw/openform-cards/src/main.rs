@@ -86,8 +86,6 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         core::ptr::addr_of_mut!((*raw).finger).write(false);
         core::ptr::addr_of_mut!((*raw).poll).write(0);
         core::ptr::addr_of_mut!((*raw).probe).write(0);
-        core::ptr::addr_of_mut!((*raw).deck).write(Deck::new());
-        core::ptr::addr_of_mut!((*raw).inbox).write_bytes(0, 1);
         *app_ctx = raw as *mut c_void;
     }
     let s = unsafe { &mut *raw };

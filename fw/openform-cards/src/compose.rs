@@ -207,8 +207,12 @@ pub fn compose(card: Card, k: &Skin, surface_id: u8, revision: u16, ttl: u16, bu
     match card {
         Card::Clock { time, date, title, when } => {
             let tall = draw::width(S, date) > WIDTH - 2 * 16;
-            let drop = if tall { draw::line_height(S) - 10 } else { 0 };
-            o.centered(76, 16, k.text, XL, time);
+            let drop = if tall { draw::line_height(S) - 6 } else { 0 };
+            if time.chars().all(|c| draw::has(XL, c)) && draw::width(XL, time) <= WIDTH - 2 * 16 {
+                o.centered(76, 16, k.text, XL, time);
+            } else {
+                o.centered(120, k.side, k.text, L, time);
+            }
             if !title.is_empty() {
                 o.rect(Area::new(145, 290 + drop, 265, 294 + drop), k.surface, 2);
                 o.centered(392 + drop, 48, k.accent, S, when);
