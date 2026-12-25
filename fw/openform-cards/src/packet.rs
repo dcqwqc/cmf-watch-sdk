@@ -288,7 +288,6 @@ pub fn patch(stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<us
     let mut changes = Ops(delta);
     let mut next = changes.next().transpose()?;
     let mut n = 0;
-    let mut last = None;
     for (index, item) in Ops(stored).enumerate() {
         let (code, mut payload) = item?;
         if let Some((new_code, p)) = next {
@@ -298,9 +297,8 @@ pub fn patch(stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<us
                     return Err(Reject::Index);
                 }
                 payload = rest;
-                last = Some(at);
                 next = changes.next().transpose()?;
-            } else if (at as usize) < index || last.is_some_and(|l| at <= l) {
+            } else if (at as usize) < index {
                 return Err(Reject::Index);
             }
         }
@@ -318,4 +316,22 @@ pub fn patch(stored: &[u8], delta: &[u8], out: &mut [u8; MAX_BODY]) -> Result<us
     }
     check(&out[..n])?;
     Ok(n)
+}
+
+pub const OUT_ACTION: u8 = 0xC1;
+pub const OUT_ACK: u8 = 0xC2;
+pub const OUT_ALIVE: u8 = 0xC3;
+
+pub fn action_frame(seq: u8, surface_id: u8, action_id: u8, gesture: u8, value: i8, revision: u16) -> [u8; 8] {
+    let [lo, hi] = revision.to_le_bytes();
+    [OUT_ACTION, seq, surface_id, action_id, gesture, value as u8, lo, hi]
+}
+
+pub fn ack_frame(seq: u8, packet: &[u8], status: Result<(), Reject>) -> [u8; 6] {
+    let (id, lo, hi) = if packet.len() >= HEADER { (packet[2], packet[4], packet[5]) } else { (0, 0, 0) };
+    [OUT_ACK, seq, id, lo, hi, status.err().map_or(0, |e| e as u8)]
+}
+
+pub fn alive_frame(seq: u8, surfaces: u8) -> [u8; 3] {
+    [OUT_ALIVE, seq, surfaces]
 }

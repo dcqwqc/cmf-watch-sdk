@@ -48,12 +48,21 @@ pub unsafe extern "C" fn ofc_link(deck: *mut Deck, up: u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ofc_touch(deck: *mut Deck, state: u8, x: i32, y: i32, out: *mut u8) {
     let r = unsafe { (*deck).touch(state, x, y) };
-    let mut v = [r.redraw as u8, r.buzz, 0, 0, 0, 0, 0, 0, 0];
+    let mut v = [0; 11];
+    v[..2].copy_from_slice(&[r.redraw as u8, r.buzz]);
     if let Some(e) = r.event {
-        let q = e.revision.to_le_bytes();
-        v[2..].copy_from_slice(&[1, e.surface_id, e.action_id, e.gesture, e.value as u8, q[0], q[1]]);
+        v[2] = 1;
+        let frame = packet::action_frame(0, e.surface_id, e.action_id, e.gesture, e.value, e.revision);
+        v[3..].copy_from_slice(&frame);
     }
     give(&v, out, v.len());
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofc_ack(deck: *mut Deck, ptr: *const u8, len: usize, out: *mut u8) {
+    let data = unsafe { bytes(ptr, len) };
+    let status = unsafe { (*deck).receive(data) };
+    give(&packet::ack_frame(0, data, status), out, 6);
 }
 
 #[unsafe(no_mangle)]

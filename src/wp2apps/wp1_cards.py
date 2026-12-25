@@ -13,6 +13,7 @@ from collections.abc import Callable
 from functools import lru_cache
 import json
 from pathlib import Path
+import struct
 import subprocess
 
 from PIL import Image, ImageDraw
@@ -44,7 +45,7 @@ def library() -> ctypes.CDLL:
         ("ofc_tick", u8, [ptr, u32]), ("ofc_link", None, [ptr, u8]),
         ("ofc_touch", None, [ptr, u8, i32, i32, text]), ("ofc_render", None, [ptr, ptr]),
         ("ofc_reason", size, [u8, text, size]), ("ofc_describe", size, [text, size, text, size]),
-        ("ofc_compose", size, [u8, u8, u16, u16, text, size, text]),
+        ("ofc_compose", size, [u8, u8, u16, u16, text, size, text]), ("ofc_ack", None, [ptr, text, size, text]),
     ):
         function = getattr(lib, name)
         function.restype, function.argtypes = result, arguments
@@ -89,6 +90,12 @@ class Watch:
     def receive(self, packet: bytes) -> str:
         return reason(self.lib.ofc_receive(self.deck, packet, len(packet)))
 
+    def ack(self, packet: bytes) -> bytes:
+        """`receive`, answered with the frame the watch would send back (sequence byte 0)."""
+        out = ctypes.create_string_buffer(6)
+        self.lib.ofc_ack(self.deck, packet, len(packet), out)
+        return out.raw
+
     def tick(self, ms: int) -> bool:
         return bool(self.lib.ofc_tick(self.deck, ms))
 
@@ -96,14 +103,14 @@ class Watch:
         self.lib.ofc_link(self.deck, up)
 
     def touch(self, state: int, x: int, y: int) -> dict:
-        out = ctypes.create_string_buffer(9)
+        out = ctypes.create_string_buffer(11)
         self.lib.ofc_touch(self.deck, state, x, y, out)
         v = out.raw
         event = None
         if v[2]:
-            event = {"surface_id": v[3], "action_id": v[4], "gesture": v[5],
-                     "value": int.from_bytes(v[6:7], "little", signed=True),
-                     "revision": int.from_bytes(v[7:9], "little")}
+            _, _, surface, action, gesture, value, revision = struct.unpack("<BBBBBbH", v[3:11])
+            event = {"surface_id": surface, "action_id": action, "gesture": gesture, "value": value,
+                     "revision": revision, "frame": v[3:11].hex()}
         return {"redraw": bool(v[0]), "buzz": v[1], "event": event}
 
     def gesture(self, start: tuple[int, int], end: tuple[int, int] | None = None) -> dict:

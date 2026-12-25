@@ -149,8 +149,11 @@ def vectors() -> list[dict]:
     ]
     out = []
     for name, before, data, *reason in [*good, *bad]:
+        watch = cards.Watch()
+        for earlier in before:
+            watch.receive(earlier)
         entry = {"name": name, "before": [p.hex() for p in before], "packet": data.hex(),
-                 "result": reason[0] if reason else "ok"}
+                 "result": reason[0] if reason else "ok", "ack": watch.ack(data).hex()}
         if not reason:
             entry["decoded"] = cards.describe(data)
         out.append(entry)

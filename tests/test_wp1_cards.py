@@ -99,11 +99,36 @@ class Packets(unittest.TestCase):
                     self.assertEqual(watch.receive(bytes.fromhex(hexed)), "ok")
                 before = watch.pixels()
                 data = bytes.fromhex(v["packet"])
-                self.assertEqual(watch.receive(data), v["result"])
+                ack = watch.ack(data)
+                self.assertEqual(ack.hex(), v["ack"])
+                self.assertEqual(cards.reason(ack[5]), v["result"])
                 if v["result"] == "ok":
                     self.assertEqual(cards.describe(data), v["decoded"])
                 else:
                     self.assertEqual(watch.pixels(), before, "a rejected packet changed the picture")
+
+    def test_random_geometry_draws_without_a_fault(self):
+        rng = random.Random(3)
+
+        def u(low: int, high: int) -> int:
+            return rng.choice((low, high, rng.randrange(low, high + 1), rng.randrange(low, high + 1)))
+
+        watch = cards.Watch()
+        drawn = {"line": 0, "arc": 0, "rect": 0, "text": 0}
+        for revision in range(1, 4000):
+            kind = rng.choice(tuple(drawn))
+            colour = rng.randrange(65536)
+            body = {
+                "line": lambda: fx.line(u(44, 366), u(88, 440), u(44, 366), u(88, 440), colour, u(2, 64)),
+                "arc": lambda: fx.arc(u(176, 234), u(232, 296), u(2, 165), u(0, 359), u(0, 360), colour, u(2, 64)),
+                "rect": lambda: fx.rect(u(44, 200), u(88, 240), u(1, 166), u(1, 200), colour, u(0, 255)),
+                "text": lambda: fx.text(u(44, 200), u(88, 240), u(1, 166), u(38, 200), size=u(0, 2),
+                                        value="Wg " * u(0, 60)),
+            }[kind]()
+            if watch.receive(fx.packet(body, revision=revision)) == "ok":
+                drawn[kind] += 1
+                watch.pixels()
+        self.assertTrue(all(n > 50 for n in drawn.values()), drawn)
 
     def test_every_truncation_and_extension_is_rejected(self):
         watch = cards.Watch()
@@ -187,7 +212,8 @@ class Deck(unittest.TestCase):
     def test_tap_drag_and_swipe(self):
         tap = self.watch.gesture((205, 250))
         self.assertEqual(tap["buzz"], 160)
-        self.assertEqual(tap["event"], {"surface_id": 1, "action_id": 1, "gesture": 1, "value": 0, "revision": 7})
+        self.assertEqual(tap["event"], {"surface_id": 1, "action_id": 1, "gesture": 1, "value": 0, "revision": 7,
+                                        "frame": "c100010101000700"})
         self.assertEqual(self.watch.gesture((205, 300), (210, 180))["event"]["value"], 3)
         self.assertEqual(self.watch.gesture((205, 200), (205, 290))["event"]["value"], -2)
         self.assertIsNone(self.watch.gesture((300, 250), (80, 250))["event"])
