@@ -211,17 +211,17 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
         loader = loader_path.read_bytes()
         at = loader.find(b"WP1L")
         self.assertGreaterEqual(at, 0, "WP1L API table missing from wp1-loader.bin")
-        fields = struct.unpack_from("<4sHHHH19I", loader, at)
+        fields = struct.unpack_from("<4sHHHH27I", loader, at)
         magic, abi_major, abi_minor, width, height, *fn_ptrs = fields
         self.assertEqual(magic, b"WP1L")
-        self.assertEqual((abi_major, abi_minor), (1, 2))
+        self.assertEqual((abi_major, abi_minor), (1, 4))
         self.assertEqual((width, height), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
         for fn_ptr in fn_ptrs:
             self.assertEqual(fn_ptr & 1, 1)
             self.assertLess(fn_ptr & ~1, len(loader))
 
         lpkg = package.parse(pkg_path.read_bytes())
-        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 2, 0))
+        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 4, 0))
         self.assertEqual(lpkg.image, loader)
         self.assertGreater(len(lpkg.relocs), 0)
 

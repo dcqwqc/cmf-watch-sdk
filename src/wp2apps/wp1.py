@@ -3,7 +3,7 @@
 Clean-room MIT implementation:
   - AOTA container build/extract/verify for uncompressed nested WP1 firmware images, preserving
     all stock resource partitions and the trailing 1,242,696-byte AGPS region.
-  - Host BLE protocol client for fw/wp1-stub v3 custom opcodes (0x90A0..=0x90A4) over 0000fff2/fff1.
+  - Host BLE protocol client for fw/wp1-stub v3 custom opcodes (0x90A0..=0x90A5) over 0000fff2/fff1.
 """
 
 from __future__ import annotations
@@ -36,6 +36,8 @@ CMD_MSG = 0x90A5
 SLOT_LOADER = 0xFF
 SLOT_CLEAR_GUARDS = 0xFE
 MAX_CHUNK = 240
+MSG_MAGIC = b"WP1M"
+PUSH_HEADER = struct.Struct("<BBI")
 
 INFO_STRUCT = struct.Struct("<4sBBBBHBBHBBfffBBH")
 
@@ -459,7 +461,7 @@ def parse_status(raw: bytes) -> int:
         raise ValueError(f"unexpected WP1 status reply {raw!r}")
     status = struct.unpack_from("<b", raw, 3)[0]
     if status != 0:
-        raise ValueError(f"WP1 watch returned error status {status}")
+        raise Wp1StatusError(status)
     return status
 
 
@@ -483,46 +485,112 @@ def build_push_chunks(slot: int, data: bytes, chunk_size: int = MAX_CHUNK) -> It
         yield struct.pack("<BBI", slot, flags, off) + chunk
 
 
+class Wp1StatusError(ValueError):
+    """The watch answered a command with a negative status (`status`, an errno)."""
+
+    def __init__(self, status: int):
+        super().__init__(f"WP1 watch returned error status {status}")
+        self.status = status
+
+
 class Wp1BleClient:
-    """Async BLE client for WP1 stub v3 over stock GATT 0000fff2 (write) / 0000fff1 (notify)."""
+    """Async BLE client for WP1 stub v3 over stock GATT 0000fff2 (write) / 0000fff1 (notify).
+
+    The stub echoes a request's sequence number. Replies are matched by it, not only by command: BlueZ can
+    deliver every notification twice, and a copy taken for the next chunk's answer lets CMD_PUSH run ahead of
+    the watch's flash writes. Frames with sequence 0 are unsolicited (`Wp1Api::msg_stream`) and go to `events`.
+    """
 
     def __init__(self, gatt):
         self.gatt = gatt
-        self.parser = link.Parser()
         self.replies = None
+        self.events = None
+        self.chunk_size = MAX_CHUNK
+        self._buf = b""
         self._seq = 0
 
     async def attach(self) -> None:
         import asyncio
         self.replies = asyncio.Queue()
-        await self.gatt.subscribe(link.CMD_N, lambda data: [self.replies.put_nowait(f) for f in self.parser.feed(data)])
+        self.events = asyncio.Queue()
+        client = getattr(self.gatt, "client", None)
+        # bleak reports the default 23 on BlueZ until the MTU is asked for
+        acquire = getattr(getattr(client, "_backend", None), "_acquire_mtu", None)
+        if acquire is not None:
+            await acquire()
+        room = getattr(client, "mtu_size", 0) - 3 - link.HEADER.size - PUSH_HEADER.size
+        if room >= 64:  # else a full chunk goes as one long write
+            self.chunk_size = min(MAX_CHUNK, room)
+        await self.gatt.subscribe(link.CMD_N, self._feed)
         await self.gatt.subscribe(link.DATA_N, lambda _data: None)
         await asyncio.sleep(0.4)
+
+    def _feed(self, data: bytes) -> None:
+        self._buf += data
+        while (start := self._buf.find(bytes([link.HEAD]))) >= 0:
+            self._buf = self._buf[start:]
+            if len(self._buf) < link.HEADER.size:
+                return
+            _, length, c1, seq, _, c2 = link.HEADER.unpack_from(self._buf)
+            end = link.HEADER.size + length
+            if len(self._buf) < end:
+                return
+            body, self._buf = self._buf[link.HEADER.size:end], self._buf[end:]
+            if c1 != link.SYSTEM:
+                continue
+            if c2 == CMD_MSG and seq == 0:
+                if body[:4] == MSG_MAGIC:
+                    self.events.put_nowait(body[4:])
+            else:
+                self.replies.put_nowait((seq, c2, body))
+        self._buf = b""
 
     async def _request(self, cmd_id: int, payload: bytes = b"", timeout: float = 6.0) -> bytes:
         import asyncio
         assert self.replies is not None
-        self._seq = (self._seq + 1) & 0xFFFF or 1
+        self._seq = (self._seq + 1) & 0x7FFF or 1
         pkt = frame_wp1(cmd_id, payload, seq=self._seq)
         await self.gatt.write(link.CMD_W, pkt, response=False)
         async with asyncio.timeout(timeout):
             while True:
-                c1, c2, body = await self.replies.get()
-                if c1 == link.SYSTEM and c2 == cmd_id:
+                seq, c2, body = await self.replies.get()
+                if (seq, c2) == (self._seq, cmd_id):
                     return body
+
+    async def _secure(self, c2: int, payload: bytes, expect: int, key: bytes) -> bytes:
+        import asyncio
+        await self.gatt.write(link.CMD_W, link.frame(link.SYSTEM, c2, payload, key), response=False)
+        async with asyncio.timeout(6):
+            while True:
+                _, got, body = await self.replies.get()
+                if got == expect:
+                    return link.decrypt(key, body)
+
+    async def authenticate(self, key: bytes) -> None:
+        """The stock reconnect handshake with the pairing's K1. Without it the watch hangs up after about 17 s,
+        whatever the traffic; the stub's own commands don't need it. Sends no 0x8004 time sync (see link.py)."""
+        await self._secure(0x8049, link.PHONE, 0x0049, key)
+        nonce = await self._secure(0x804B, bytes([0xA5]), 0x004C, key)
+        await self._secure(0x804D, bytes([0xA5]), 0x0004, link.session_key(nonce, key))
 
     async def info(self) -> Wp1Info:
         return parse_info(await self._request(CMD_INFO))
 
-    async def push(self, slot: int, data: bytes, *, validate_package: bool = True) -> None:
+    async def push(self, slot: int, data: bytes, *, validate_package: bool = True, tries: int = 3) -> None:
         if validate_package:
             pkg = package.parse(data)
             if slot == SLOT_LOADER and (pkg.kind != package.KIND_LOADER or pkg.model != "wp1"):
                 raise ValueError("slot 0xFF requires a WP1 loader package (model=wp1)")
             if slot != SLOT_LOADER and pkg.kind != package.KIND_APP:
                 raise ValueError(f"slot {slot} requires an app package (KIND_APP)")
-        for payload in build_push_chunks(slot, data):
-            parse_status(await self._request(CMD_PUSH, payload))
+        for payload in build_push_chunks(slot, data, self.chunk_size):
+            for left in reversed(range(tries)):  # a chunk writes at its own offset: repeating it is harmless
+                try:
+                    parse_status(await self._request(CMD_PUSH, payload))
+                    break
+                except (TimeoutError, Wp1StatusError):
+                    if not left:
+                        raise
 
     async def delete(self, slot: int) -> None:
         parse_status(await self._request(CMD_DELETE, bytes([slot])))
@@ -539,14 +607,16 @@ class Wp1BleClient:
         parse_status(await self._request(CMD_OPEN))
 
     async def send_msg(self, text: str) -> None:
-        raw = text.encode("utf-8")
+        await self.send_raw(text.encode("utf-8"))
+
+    async def send_raw(self, raw: bytes) -> None:
         if len(raw) > MAX_CHUNK:
             raise ValueError(f"message exceeds {MAX_CHUNK} bytes")
         parse_status(await self._request(CMD_MSG, b"\x01" + raw))
 
     async def poll_msg(self) -> bytes:
         reply = await self._request(CMD_MSG, b"\x02")
-        if len(reply) < 4 or reply[:4] != b"WP1M":
+        if reply[:4] != MSG_MAGIC:
             raise ValueError(f"unexpected WP1 MSG reply {reply!r}")
         return reply[4:]
 

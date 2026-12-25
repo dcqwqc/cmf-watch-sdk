@@ -14,7 +14,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths, wp1
+from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths, wp1, wp1_canvas
 
 
 def cmd_pack(args):
@@ -54,6 +54,26 @@ def cmd_order(args):
     data = package.set_order(args.loader.read_bytes(), args.names)
     with args.output.open("xb") as out:
         out.write(data)
+
+
+# kept out of the repository and out of shell history; mode 0600
+WP1_ADDRESS_FILE = "~/.config/wp1/address"
+
+
+def _wp1_address() -> str:
+    path = Path(WP1_ADDRESS_FILE).expanduser()
+    if not path.is_file():
+        raise ValueError(f"pass --address or put the watch's address in {WP1_ADDRESS_FILE}")
+    return path.read_text().strip()
+
+
+def _wp1_key() -> bytes:
+    """K1 of the pairing, from the gitignored state file (cmf-watch-utils' `tools/extract_k1.sh`). Never printed."""
+    for root in (paths.ROOT, paths.ROOT.parent / "cmf-watch-utils"):
+        state = root / "tools/.watch_state.json"
+        if state.is_file():
+            return bytes.fromhex(json.loads(state.read_text())["authkey"])
+    raise ValueError("no tools/.watch_state.json with the pairing's K1: the watch would hang up after 17 s")
 
 
 def _wp1_stock_ota_path(override: Path | None = None) -> Path:
@@ -639,6 +659,7 @@ def parser():
         ("send-msg", "Send a UTF-8 message to /NOR:/WP1MSG.IN over BLE (0x90A5)"),
         ("poll-msg", "Poll watch outbox /NOR:/WP1MSG.OUT over BLE (0x90A5)"),
         ("clear-msg", "Clear /NOR:/WP1MSG.IN and /NOR:/WP1MSG.OUT mailboxes"),
+        ("canvas", "Live session with OpenForm Canvas: print touches, send drawing commands from stdin"),
     ):
         sub = wp1_actions.add_parser(name, help=help_)
         if name == "audit":
@@ -649,7 +670,7 @@ def parser():
             sub.add_argument("--stock-ota", type=Path)
             sub.add_argument("--version-code", type=lambda v: int(v, 0), default=0x100FF)
         else:
-            sub.add_argument("--address", required=True, help="BLE MAC/UUID of the paired WP1 running wp1-stub v3")
+            sub.add_argument("--address", help=f"BLE MAC/UUID of the WP1 running wp1-stub v3 (default: {WP1_ADDRESS_FILE})")
         if name == "push":
             sub.add_argument("package", type=Path)
             sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
@@ -658,6 +679,9 @@ def parser():
         if name == "motor":
             sub.add_argument("--strength", type=int, default=220)
             sub.add_argument("--pattern", type=int, default=0)
+        if name == "canvas":
+            sub.add_argument("--demo", action="store_true", help="draw a test picture first")
+            sub.add_argument("--seconds", type=float, help="only listen, for this long")
         if name == "send-msg":
             sub.add_argument("text")
         sub.set_defaults(handler=cmd_wp1_ble)
@@ -679,8 +703,10 @@ def cmd_wp1_ble(args):
         print(json.dumps(report, indent=2))
         return
 
+    address = args.address or _wp1_address()
+
     async def run():
-        async with blegatt.gatt_over_ble(args.address, name="CMF Watch Pro") as gatt:
+        async with blegatt.gatt_over_ble(address, name="CMF Watch Pro") as gatt:
             client = wp1.Wp1BleClient(gatt)
             await client.attach()
             if args.action == "info":
@@ -700,6 +726,7 @@ def cmd_wp1_ble(args):
                 }, indent=2))
             elif args.action == "push":
                 slot = wp1.SLOT_LOADER if args.slot == "L" else int(args.slot)
+                await client.authenticate(_wp1_key())  # or the watch hangs up in the middle of a larger package
                 await client.push(slot, args.package.read_bytes())
                 print(f"pushed {args.package.name} to slot {args.slot}")
             elif args.action == "delete":
@@ -724,6 +751,9 @@ def cmd_wp1_ble(args):
             elif args.action == "clear-msg":
                 await client.clear_msg()
                 print("cleared WP1 mailboxes")
+            elif args.action == "canvas":
+                await client.authenticate(_wp1_key())
+                await wp1_canvas.run(client, demo=args.demo, seconds=args.seconds)
     asyncio.run(run())
 
 

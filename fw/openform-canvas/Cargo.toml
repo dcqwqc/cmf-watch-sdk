@@ -1,0 +1,11 @@
+[package]
+name = "openform-canvas"
+description = "Drawing canvas with colours, undo and saving for CMF Watch Pro 1 (Wp1Api 1.4)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "openform-canvas"
+test = false
+bench = false

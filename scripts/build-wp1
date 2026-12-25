@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 mkdir -p "$ROOT/target/wp1"
 
-(cd "$ROOT/fw" && cargo build --release -p wp1-stub -p wp1-loader -p wp1-sample-app -p wp1-blank-os)
+(cd "$ROOT/fw" && cargo build --release -p wp1-stub -p wp1-loader -p wp1-sample-app -p openform-canvas -p wp1-blank-os)
 
 OBJCOPY="$(command -v llvm-objcopy || command -v arm-none-eabi-objcopy || true)"
 if [ -z "$OBJCOPY" ]; then
@@ -15,11 +15,13 @@ fi
 STUB_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-stub"
 LOADER_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-loader"
 APP_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-sample-app"
+CANVAS_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/openform-canvas"
 BLANK_ELF="$ROOT/fw/target/thumbv7em-none-eabi/release/wp1-blank-os"
 
 "$OBJCOPY" -O binary "$STUB_ELF" "$ROOT/target/wp1/wp1-stub.bin"
 "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$LOADER_ELF" "$ROOT/target/wp1/wp1-loader.bin"
 "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$APP_ELF" "$ROOT/target/wp1/wp1-sample-app.bin"
+"$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents "$CANVAS_ELF" "$ROOT/target/wp1/openform-canvas.bin"
 "$OBJCOPY" -O binary "$BLANK_ELF" "$ROOT/target/wp1/app-wp1-blank-os.bin"
 
 (cd "$ROOT" && uv run --locked python - <<'PY'
@@ -57,7 +59,7 @@ pack_one(
     name="wp1-loader",
     kind=package.KIND_LOADER,
     model="wp1",
-    abi_minor=2,
+    abi_minor=4,
 )
 pack_one(
     "fw/target/thumbv7em-none-eabi/release/wp1-sample-app",
@@ -67,6 +69,16 @@ pack_one(
     kind=package.KIND_APP,
     model="wp2",
     abi_minor=2,
+)
+
+pack_one(
+    "fw/target/thumbv7em-none-eabi/release/openform-canvas",
+    "target/wp1/openform-canvas.bin",
+    "target/wp1/openform-canvas.wp2app",
+    name="OpenForm Canvas",
+    kind=package.KIND_APP,
+    model="wp2",
+    abi_minor=4,
 )
 
 # Finalize Stage 6 standalone blank-canvas ACTH checksums.
