@@ -1,0 +1,27 @@
+[package]
+name = "openform-arcade"
+description = "Standalone pure B&W games (Circle Pong, Hex Pulse, Watch Bash) for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+openform-arcade-core = { path = "../openform-arcade-core" }
+
+[[bin]]
+name = "openform-arcade"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hex-pulse"
+path = "src/bin/hex_pulse.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "watch-bash"
+path = "src/bin/watch_bash.rs"
+test = false
+bench = false

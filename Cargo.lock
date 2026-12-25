@@ -29,6 +29,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "openform-arcade"
+version = "0.1.0"
+dependencies = [
+ "openform-arcade-core",
+]
+
+[[package]]
+name = "openform-arcade-core"
+version = "0.1.0"
+
+[[package]]
+name = "openform-canvas"
+version = "0.1.0"
+
+[[package]]
+name = "openform-games"
+version = "0.1.0"
+dependencies = [
+ "openform-arcade-core",
+]
+
+[[package]]
 name = "wp1-blank-os"
 version = "0.1.0"
 

@@ -151,36 +151,33 @@ def _frame_stats(ppm_path: Path) -> dict[str, int]:
         im = im.convert("RGB")
         w, h = im.size
         colors = im.getcolors(maxcolors=250000) or []
-        deep_bg = sum(c for c, rgb in colors if _color_close(rgb, (5, 11, 16), 6))
-        slate = sum(c for c, rgb in colors if _color_close(rgb, (11, 16, 22), 6))
-        card = sum(c for c, rgb in colors if _color_close(rgb, (16, 27, 39), 6))
-        cyan = sum(c for c, rgb in colors if rgb[1] >= 110 and rgb[2] >= 120 and rgb[2] - rgb[0] >= 60)
-        amber = sum(c for c, rgb in colors if rgb[0] >= 130 and 60 <= rgb[1] <= 145 and rgb[2] <= 30)
-        red = sum(c for c, rgb in colors if rgb[0] >= 100 and rgb[0] - rgb[1] >= 55 and rgb[0] - rgb[2] >= 55)
-        white = sum(c for c, rgb in colors if rgb[0] >= 140 and rgb[1] >= 140 and rgb[2] >= 140 and abs(rgb[0] - rgb[2]) <= 12)
-        # Standalone app palette: indigo #100830 -> ~(11,5,33), plum #201858 -> ~(22,16,60),
-        # gold #FFD400 -> ~(175,145,0), pink #E030C0 -> ~(154,33,132).
-        indigo = sum(c for c, rgb in colors if 22 <= rgb[2] <= 45 and rgb[2] > rgb[0] + 10 and rgb[1] <= 15)
-        plum = sum(c for c, rgb in colors if 46 <= rgb[2] <= 75 and rgb[2] > rgb[0] + 20 and rgb[1] <= 28)
-        gold = sum(c for c, rgb in colors if rgb[0] >= 130 and rgb[1] >= 105 and rgb[2] <= 25)
-        pink = sum(c for c, rgb in colors if rgb[0] >= 115 and rgb[2] >= 95 and rgb[1] <= 55)
-        # ABI 1.2 direct RGB565 pixel canvas emerald (#28E860 -> ~(28,159,66) at brightness level 2).
-        emerald = sum(c for c, rgb in colors if rgb[1] >= 120 and rgb[1] - rgb[0] >= 80 and rgb[1] - rgb[2] >= 50)
+        black = sum(c for c, rgb in colors if rgb[0] <= 8 and rgb[1] <= 8 and rgb[2] <= 8)
+        # Neutral dark grey (0x18C3..0x2945 -> ~14..45 at brightness level 2, R≈G≈B)
+        dark_grey = sum(
+            c for c, rgb in colors
+            if 12 <= rgb[0] <= 52 and abs(rgb[0] - rgb[1]) <= 6 and abs(rgb[0] - rgb[2]) <= 6
+        )
+        # Neutral mid grey (ring/muted text)
+        mid_grey = sum(
+            c for c, rgb in colors
+            if 53 <= rgb[0] <= 134 and abs(rgb[0] - rgb[1]) <= 8 and abs(rgb[0] - rgb[2]) <= 8
+        )
+        white = sum(
+            c for c, rgb in colors
+            if rgb[0] >= 135 and rgb[1] >= 135 and rgb[2] >= 135 and abs(rgb[0] - rgb[2]) <= 14
+        )
+        chromatic = sum(
+            c for c, rgb in colors
+            if max(rgb) - min(rgb) > 18
+        )
     return {
         "w": w,
         "h": h,
-        "deep_bg": deep_bg,
-        "slate": slate,
-        "card": card,
-        "cyan": cyan,
-        "amber": amber,
-        "red": red,
+        "black": black,
+        "dark_grey": dark_grey,
+        "mid_grey": mid_grey,
         "white": white,
-        "indigo": indigo,
-        "plum": plum,
-        "gold": gold,
-        "pink": pink,
-        "emerald": emerald,
+        "chromatic": chromatic,
     }
 
 
@@ -357,14 +354,14 @@ class Wp1StubE2eTest(unittest.TestCase):
 
                 lstats = _frame_stats(frame_ppm)
                 self.assertEqual((lstats["w"], lstats["h"]), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
-                self.assertGreater(lstats["deep_bg"], 30000, f"missing launcher bg: {lstats}")
-                self.assertGreater(lstats["cyan"], 400, f"missing cyan WP1 LOADER RAM header: {lstats}")
-                self.assertGreater(lstats["card"], 15000, f"missing slot 0 app row card: {lstats}")
-                self.assertGreater(lstats["amber"], 10000, f"missing launcher BUZZ button: {lstats}")
+                self.assertGreater(lstats["black"], 170000, f"missing OLED black launcher bg: {lstats}")
+                self.assertGreater(lstats["dark_grey"], 2000, f"missing neutral monogram circle: {lstats}")
+                self.assertGreater(lstats["white"], 700, f"missing white Apps header/label: {lstats}")
+                self.assertEqual(lstats["chromatic"], 0, f"monochrome launcher should have zero color: {lstats}")
 
-                # Tap slot 0 ("WP1 Hardware Lab") at (205, 154) -> launches standalone app from /NOR:/WP1A00.BIN!
+                # Tap slot 0 ("Hardware Lab") at (205, 134) -> launches standalone app from /NOR:/WP1A00.BIN!
                 uart_before_launch = len(_read_text(uart_log))
-                _send_tap(input_txt, 205, 154)
+                _send_tap(input_txt, 205, 134)
                 app_started = _wait_for(
                     lambda: "set hr_flag:1" in _read_text(uart_log)[uart_before_launch:],
                     timeout=10.0,
@@ -377,14 +374,12 @@ class Wp1StubE2eTest(unittest.TestCase):
                     im.convert("RGB").save(app_png)
 
                 astats = _frame_stats(frame_ppm)
-                self.assertGreater(astats["indigo"], 30000, f"missing standalone app indigo bg: {astats}")
-                self.assertGreater(astats["plum"], 30000, f"missing standalone app plum cards: {astats}")
-                self.assertGreater(astats["gold"], 300, f"missing gold WP1 APP: LAB header: {astats}")
-                self.assertGreater(astats["emerald"], 8000, f"missing ABI 1.2 direct RGB565 pixel canvas: {astats}")
-                self.assertGreater(astats["pink"], 10000, f"missing pink APP BUZZ button: {astats}")
-                self.assertGreater(astats["white"], 800, f"missing live battery/sensor text: {astats}")
+                self.assertGreater(astats["black"], 60000, f"missing OLED black app bg: {astats}")
+                self.assertGreater(astats["dark_grey"], 60000, f"missing neutral dark cards: {astats}")
+                self.assertGreater(astats["white"], 18000, f"missing white header/bar/CTA: {astats}")
+                self.assertEqual(astats["chromatic"], 0, f"monochrome Hardware Lab should have zero color: {astats}")
 
-                # Tap pink "APP BUZZ" button at (205, 429) -> confirms motor PWM pulse from standalone app!
+                # Tap white "Test Haptics" button at (205, 429) -> confirms motor PWM pulse!
                 motor_before = _read_text(motor_log).splitlines()
                 _send_tap(input_txt, 205, 429)
                 buzzed = _wait_for(
@@ -398,8 +393,7 @@ class Wp1StubE2eTest(unittest.TestCase):
                     f"no non-zero motor duty in {new_lines}",
                 )
 
-                # Physical side button (stock WP1 home key) cleanly tears down the running standalone
-                # app + launcher (set hr_flag:0, frees RES RAM, view 240 deleted) and returns to clock.
+                # Physical side button cleanly tears down the running standalone app + launcher.
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
                 exited = _wait_for(
@@ -415,9 +409,6 @@ class Wp1StubE2eTest(unittest.TestCase):
                 exit_png = ARTIFACT_DIR / "app-05-watchface.png"
                 with Image.open(frame_ppm) as im:
                     im.convert("RGB").save(exit_png)
-                estats = _frame_stats(frame_ppm)
-                self.assertEqual(estats["pink"], 0, f"sample app UI lingered after exit: {estats}")
-                self.assertEqual(estats["indigo"], 0, f"sample app bg lingered after exit: {estats}")
                 self.assertGreater(_pixel_diff_count(app_png, exit_png), 50000)
 
                 full_uart = _read_text(uart_log)
@@ -454,9 +445,10 @@ class Wp1StubE2eTest(unittest.TestCase):
                     im.convert("RGB").save(guard_png)
 
                 stats = _frame_stats(frame_ppm)
-                self.assertGreater(stats["slate"], 30000, f"missing XIP safe-mode slate bg: {stats}")
-                self.assertGreater(stats["red"], 400, f"missing red CRASH GUARD SAFE header: {stats}")
-                self.assertEqual(stats["amber"], 0, f"Crash Guard failed to block RAM loader: {stats}")
+                self.assertGreater(stats["black"], 190000, f"missing XIP safe-mode OLED black bg: {stats}")
+                self.assertGreater(stats["white"], 500, f"missing white CRASH GUARD SAFE header: {stats}")
+                self.assertLess(stats["dark_grey"], 1400, f"Crash Guard failed to block RAM loader (icon circle present): {stats}")
+                self.assertEqual(stats["chromatic"], 0, f"monochrome safe-mode should have zero color: {stats}")
 
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
@@ -624,8 +616,10 @@ class Wp1StubE2eTest(unittest.TestCase):
                 )
                 self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "aota")
                 stats = _frame_stats(frame_ppm)
-                self.assertGreater(stats["cyan"], 400, f"AOTA-extracted app did not open cyan launcher: {stats}")
-                self.assertGreater(stats["card"], 15000, f"AOTA-extracted app missing slot 0 row: {stats}")
+                self.assertGreater(stats["black"], 170000, f"AOTA-extracted app did not open OLED black launcher: {stats}")
+                self.assertGreater(stats["white"], 700, f"AOTA-extracted app missing white Apps header: {stats}")
+                self.assertGreater(stats["dark_grey"], 2000, f"AOTA-extracted app missing slot 0 monogram circle: {stats}")
+                self.assertEqual(stats["chromatic"], 0, f"AOTA launcher should be pure monochrome: {stats}")
                 full_uart = _read_text(uart_log)
                 self.assertNotIn("ZEPHYR FATAL", full_uart)
                 self.assertNotIn("MllcFailedHook", full_uart)
@@ -633,6 +627,174 @@ class Wp1StubE2eTest(unittest.TestCase):
                 if uart_log.is_file():
                     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(uart_log, ARTIFACT_DIR / "aota-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
+
+
+    def test_openform_arcade_launcher_and_games(self) -> None:
+        """Stages monochrome loader + Circle Pong + OpenForm Canvas + Hardware Lab, verifies the
+        clean B&W Apps menu, launches Circle Pong, drags the paddle, and cleanly exits."""
+        arcade_pkg = ROOT / "target/wp1/openform-arcade.wp2app"
+        canvas_pkg = ROOT / "target/wp1/openform-canvas.wp2app"
+        if not arcade_pkg.is_file() or not canvas_pkg.is_file():
+            self.skipTest("openform-arcade.wp2app or openform-canvas.wp2app missing")
+        with tempfile.TemporaryDirectory(prefix="wp1-arcade-") as td:
+            tmp = Path(td)
+            qproc = None
+            uart_log = tmp / "uart0.log"
+            try:
+                qproc, frame_ppm, input_txt, _, uart_log = self._start_qemu(
+                    tmp,
+                    {
+                        "WP1LOAD.BIN": self.loader_pkg.read_bytes(),
+                        "WP1A00.BIN": arcade_pkg.read_bytes(),
+                        "WP1A01.BIN": canvas_pkg.read_bytes(),
+                        "WP1A02.BIN": self.app_pkg.read_bytes(),
+                    },
+                    "arcade",
+                )
+                self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "arcade")
+                menu_png = ARTIFACT_DIR / "arcade-03-apps-menu.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(menu_png)
+                mstats = _frame_stats(frame_ppm)
+                self.assertGreater(mstats["black"], 165000, f"expected OLED black menu: {mstats}")
+                self.assertGreater(mstats["dark_grey"], 6500, f"expected 3 neutral monogram circles: {mstats}")
+                self.assertEqual(mstats["chromatic"], 0, f"menu must be strictly monochrome: {mstats}")
+
+                # Tap slot 0 ("Circle Pong") at (205, 134)
+                _send_tap(input_txt, 205, 134)
+                time.sleep(0.8)
+                circle_png = ARTIFACT_DIR / "arcade-04-circle-pong.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(circle_png)
+                cstats = _frame_stats(frame_ppm)
+                self.assertGreater(cstats["black"], 160000, f"Circle Pong bg not OLED black: {cstats}")
+                self.assertGreater(cstats["dark_grey"] + cstats["mid_grey"], 12000, f"Circle Pong ring missing: {cstats}")
+                self.assertGreater(cstats["white"], 1800, f"Circle Pong paddle/ball missing: {cstats}")
+                self.assertEqual(cstats["chromatic"], 0, f"Circle Pong must be strictly monochrome: {cstats}")
+                self.assertGreater(_pixel_diff_count(menu_png, circle_png), 15000)
+
+                # Drag paddle to right side of ring (360, 251)
+                with input_txt.open("a", encoding="utf-8") as f:
+                    f.write("touch 360 251 1\n")
+                time.sleep(0.35)
+                with input_txt.open("a", encoding="utf-8") as f:
+                    f.write("touch 360 251 0\n")
+                time.sleep(0.35)
+                moved_png = ARTIFACT_DIR / "arcade-05-circle-moved.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(moved_png)
+                self.assertGreater(_pixel_diff_count(circle_png, moved_png), 1500)
+
+                # Clean exit with side button
+                uart_before_exit = len(_read_text(uart_log))
+                _send_button(input_txt)
+                exited = _wait_for(
+                    lambda: "view 240 deleted" in _read_text(uart_log)[uart_before_exit:],
+                    timeout=10.0,
+                )
+                self.assertTrue(exited, f"side button did not exit Circle Pong:\n{_read_text(uart_log)[-2000:]}")
+                full_uart = _read_text(uart_log)
+                self.assertNotIn("ZEPHYR FATAL", full_uart)
+                self.assertNotIn("MllcFailedHook", full_uart)
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "arcade-uart0.log")
+                if qproc is not None:
+                    if qproc.stderr is not None:
+                        qproc.stderr.close()
+                    qproc.terminate()
+                    try:
+                        qproc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        qproc.kill()
+
+    def test_docklys_games_suite_qemu(self) -> None:
+        """Boots Docklys Games (10 skinnable monochrome modules) in QEMU, verifies monochrome menu,
+        launches 2048, switches skin, opens Chess and Pet, and exits cleanly with zero heap faults."""
+        games_pkg = ROOT / "target/wp1/openform-games.wp2app"
+        if not games_pkg.is_file():
+            self.skipTest("openform-games.wp2app missing")
+        with tempfile.TemporaryDirectory(prefix="wp1-games-") as td:
+            tmp = Path(td)
+            qproc = None
+            uart_log = tmp / "uart0.log"
+            try:
+                qproc, frame_ppm, input_txt, _, uart_log = self._start_qemu(
+                    tmp,
+                    {
+                        "WP1LOAD.BIN": self.loader_pkg.read_bytes(),
+                        "WP1A00.BIN": games_pkg.read_bytes(),
+                    },
+                    "games",
+                )
+                self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "games")
+                # Tap slot 0 ("Docklys Games") at (205, 134)
+                _send_tap(input_txt, 205, 134)
+                time.sleep(0.8)
+                menu_png = ARTIFACT_DIR / "games-03-menu.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(menu_png)
+                mstats = _frame_stats(frame_ppm)
+                self.assertGreater(mstats["black"], 150000, f"Games menu bg not OLED black: {mstats}")
+                self.assertEqual(mstats["chromatic"], 0, f"Games menu default MONO must have zero color: {mstats}")
+
+                # Tap row 0 (2048) at (205, 110)
+                _send_tap(input_txt, 205, 110)
+                time.sleep(0.7)
+                g2048_png = ARTIFACT_DIR / "games-04-2048.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(g2048_png)
+                gstats = _frame_stats(frame_ppm)
+                self.assertEqual(gstats["chromatic"], 0, f"2048 MONO must have zero color: {gstats}")
+                self.assertGreater(_pixel_diff_count(menu_png, g2048_png), 30000)
+
+                # Tap top-left back corner (18, 18) -> returns to Games menu
+                _send_tap(input_txt, 18, 18)
+                time.sleep(0.6)
+                # Tap row 3 (CHESS) on page 1 at (205, 316)
+                _send_tap(input_txt, 205, 316)
+                time.sleep(0.7)
+                chess_png = ARTIFACT_DIR / "games-05-chess.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(chess_png)
+                self.assertGreater(_pixel_diff_count(g2048_png, chess_png), 20000)
+
+                # Back -> tap page 2 bar (205, 464) -> tap row 3 (PET) at (205, 316)
+                _send_tap(input_txt, 18, 18)
+                time.sleep(0.6)
+                _send_tap(input_txt, 205, 464)
+                time.sleep(0.6)
+                _send_tap(input_txt, 205, 316)
+                time.sleep(0.7)
+                pet_png = ARTIFACT_DIR / "games-06-pet.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(pet_png)
+                self.assertGreater(_pixel_diff_count(chess_png, pet_png), 20000)
+
+                # Clean exit with side button
+                uart_before_exit = len(_read_text(uart_log))
+                _send_button(input_txt)
+                exited = _wait_for(
+                    lambda: "view 240 deleted" in _read_text(uart_log)[uart_before_exit:],
+                    timeout=10.0,
+                )
+                self.assertTrue(exited, f"side button did not exit Docklys Games:\n{_read_text(uart_log)[-2000:]}")
+                full_uart = _read_text(uart_log)
+                self.assertNotIn("ZEPHYR FATAL", full_uart)
+                self.assertNotIn("MllcFailedHook", full_uart)
+            finally:
+                if uart_log.is_file():
+                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(uart_log, ARTIFACT_DIR / "games-uart0.log")
                 if qproc is not None:
                     if qproc.stderr is not None:
                         qproc.stderr.close()

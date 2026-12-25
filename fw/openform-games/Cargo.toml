@@ -1,0 +1,14 @@
+[package]
+name = "openform-games"
+description = "Docklys Official Games Suite (10 skinnable monochrome games) for CMF Watch Pro 1 (Wp1Api 1.4+)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+openform-arcade-core = { path = "../openform-arcade-core" }
+
+[[bin]]
+name = "openform-games"
+test = false
+bench = false
