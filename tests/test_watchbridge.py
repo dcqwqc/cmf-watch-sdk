@@ -8,13 +8,16 @@ import struct
 import tempfile
 import unittest
 from unittest import mock
+import subprocess
 
 from Crypto.Hash import SHA256
 from Crypto.PublicKey import ECC
 from Crypto.Signature import DSS
+from PIL import Image
 
 from bridge_double import PAIRING_KEY, FakeWatch, jvm_bridge, python_bridge
-from wp2apps import blegatt, cli, link, wp1
+from tests.test_wp1_port import scribble
+from wp2apps import blegatt, cli, link, wp1, wp1_cards as cards, wp1_link as wl
 
 AUTH_SECONDS = 1.5
 FIRMWARE_W = "02f00000-0000-0000-0000-00000000ffe1"
@@ -50,6 +53,14 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             info = await (await self.client(gatt)).info()
         self.assertEqual((info.battery_percent, info.battery_mv), (87, 4099))
         self.assertEqual(self.watch.subscribed, [link.CMD_N, link.DATA_N])
+
+    async def test_a_scanned_code_reaches_only_a_waiting_computer(self):
+        self.watch.scan = bytes(range(16))
+        async with self.bridge() as port, self.connect(port) as gatt:
+            self.assertTrue(gatt.scans.empty())
+            async with asyncio.timeout(10):
+                self.assertEqual(await gatt.scan_watch(), self.watch.scan)
+                self.assertEqual(await gatt.scan_watch(), self.watch.scan)
 
     async def test_cli_info(self):
         async with self.bridge() as port:
@@ -168,6 +179,23 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.environ.get("WATCHBRIDGE_CLASSES"), "run the Watch Bridge app's test.sh")
 class AppOnTheJvmTest(BridgeTest):
+    async def test_the_phone_reads_the_code_the_watch_draws(self):
+        port = cards.Port()
+        port.message(bytes([wl.PAIR]))
+        scribble(port)
+        shown = port.code().removeprefix("OFW1:").lower()
+        screen = port.picture().convert("RGB")
+        room = Image.new("RGB", (900, 900), (40, 40, 40))
+        room.paste(screen.resize((246, 301)), (300, 280))
+        for name, picture in (("straight", screen), ("turned", screen.rotate(90, expand=True)),
+                              ("small and tilted", room.rotate(17))):
+            path = self.home / "screen.png"
+            picture.save(path)
+            java = Path(os.environ.get("JAVA_HOME", Path.home() / ".local/opt/jdk-17.0.20.1+1")) / "bin/java"
+            read = subprocess.run([java, "-cp", os.environ["WATCHBRIDGE_CLASSES"],
+                                   "dev.openform.watchbridge.JvmScan", path], capture_output=True, text=True, check=True)
+            self.assertTrue(read.stdout.strip() == shown, f"the phone did not read the {name} code")
+
     def bridge(self):
         return jvm_bridge(os.environ["WATCHBRIDGE_CLASSES"], self.public_der, self.watch, AUTH_SECONDS)
 

@@ -22,6 +22,7 @@ class FakeWatch(FakeGatt):
         self.written, self.subscribed = [], []
         self.drop_at_write = None
         self.lost = asyncio.Event()
+        self.scan = None
 
     async def subscribe(self, uuid, callback):
         self.subscribed.append(uuid)
@@ -102,6 +103,11 @@ async def python_bridge(watch: FakeWatch, public_key, auth_seconds: float):
                         await watch.write(uuid, body[17:], bool(body[16]))
                     else:
                         result = b"\x01refused by the allow-list"
+                elif kind == blegatt.SCAN and not body:
+                    send(blegatt.RESULT, result)
+                    if watch.scan:
+                        send(blegatt.SCANNED, watch.scan)
+                    continue
                 else:
                     raise ValueError("malformed")
                 if watch.lost.is_set():
@@ -161,7 +167,10 @@ async def jvm_bridge(classes: str, key_der_path, watch: FakeWatch, auth_seconds:
     async def operations():
         while line := await process.stdout.readline():
             words = line.decode().split()
-            if words[0] == "connect":
+            if words[0] == "scanning":
+                if watch.scan:
+                    say(f"scan {watch.scan.hex()}")
+            elif words[0] == "connect":
                 say(f"ok {MTU}")
             elif words[0] == "subscribe":
                 await watch.subscribe(words[1], lambda data, uuid=words[1]: say(f"notify {uuid} {data.hex()}"))
