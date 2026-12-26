@@ -1,0 +1,15 @@
+[package]
+name = "wp1-stealth-vault"
+description = "Standalone offline Stealth Vault (LaTeX/notes RLE flashcards, 1-handed STK8321 Desk Mode) + Live Phone Gallery for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+wp1-stealth-core = { path = "../wp1-stealth-core" }
+
+[[bin]]
+name = "wp1-stealth-vault"
+path = "src/main.rs"
+test = false
+bench = false

@@ -1,0 +1,6 @@
+[package]
+name = "wp1-stealth-core"
+description = "Hardware-agnostic no_std Stealth Desk Mode DSP, 4-state FSM, OFV1 offline vault, RLE1/RLE2/PAL4 codecs, and BLE bridge protocol for CMF Watch Pro 1"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
