@@ -10,6 +10,7 @@ pub mod packet;
 pub mod pad;
 pub mod port;
 pub mod profile;
+pub mod random;
 pub mod seal;
 pub mod tokens;
 
