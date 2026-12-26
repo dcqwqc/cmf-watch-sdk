@@ -3,7 +3,7 @@
 # fw/target. The SDK (sdk/) and the simulator (sim/) are workspaces of their own.
 [workspace]
 resolver = "3"
-members = ["fw/wp2-core", "fw/wp2-stub", "fw/wp2-loader", "fw/wp1-stub", "fw/wp1-loader", "fw/wp1-sample-app", "fw/openform-canvas", "fw/openform-arcade-core", "fw/openform-arcade", "fw/openform-games", "fw/wp1-blank-os", "firmwares/*/wp2-stub", "firmwares/*/wp3-stub"]
+members = ["fw/wp2-core", "fw/wp2-stub", "fw/wp2-loader", "fw/wp1-stub", "fw/wp1-loader", "fw/wp1-sample-app", "fw/openform-canvas", "fw/openform-arcade-core", "fw/openform-arcade", "fw/openform-games", "fw/wp1-stealth-core", "fw/wp1-stealth-vault", "fw/wp1-blank-os", "firmwares/*/wp2-stub", "firmwares/*/wp3-stub"]
 exclude = ["sdk", "sim", "tests/probes/storage"]
 
 [workspace.package]
@@ -19,3 +19,6 @@ panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+[profile.release.package.wp1-stub]
+opt-level = "z"

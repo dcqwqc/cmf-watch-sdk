@@ -66,6 +66,17 @@ name = "wp1-sample-app"
 version = "0.1.0"
 
 [[package]]
+name = "wp1-stealth-core"
+version = "0.1.0"
+
+[[package]]
+name = "wp1-stealth-vault"
+version = "0.1.0"
+dependencies = [
+ "wp1-stealth-core",
+]
+
+[[package]]
 name = "wp1-stub"
 version = "0.1.0"
 

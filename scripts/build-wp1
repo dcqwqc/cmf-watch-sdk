@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 mkdir -p "$ROOT/target/wp1"
 
-(cd "$ROOT/fw" && cargo build --release -p wp1-stub -p wp1-loader -p wp1-sample-app -p openform-canvas -p openform-arcade -p openform-games -p wp1-blank-os)
+(cd "$ROOT/fw" && cargo build --release -p wp1-stub -p wp1-loader -p wp1-sample-app -p openform-canvas -p openform-arcade -p openform-games -p wp1-stealth-vault -p wp1-blank-os)
 
 OBJCOPY="$(command -v llvm-objcopy || command -v arm-none-eabi-objcopy || true)"
 if [ -z "$OBJCOPY" ]; then
@@ -16,7 +16,7 @@ REL="$ROOT/fw/target/thumbv7em-none-eabi/release"
 "$OBJCOPY" -O binary "$REL/wp1-stub" "$ROOT/target/wp1/wp1-stub.bin"
 "$OBJCOPY" -O binary "$REL/wp1-blank-os" "$ROOT/target/wp1/app-wp1-blank-os.bin"
 
-for name in wp1-loader wp1-sample-app openform-canvas openform-games \
+for name in wp1-loader wp1-sample-app openform-canvas openform-games wp1-stealth-vault \
             openform-arcade tetris snake game-2048 chess \
             minesweeper sudoku tic-tac-toe hex-pulse watch-bash maze pet; do
   "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents \
@@ -55,6 +55,7 @@ pack_one("fw/target/thumbv7em-none-eabi/release/wp1-loader", "target/wp1/wp1-loa
 pack_one("fw/target/thumbv7em-none-eabi/release/wp1-sample-app", "target/wp1/wp1-sample-app.bin", "target/wp1/wp1-sample-app.wp2app", name="Hardware Lab", kind=package.KIND_APP, model="wp2", abi_minor=2)
 pack_one("fw/target/thumbv7em-none-eabi/release/openform-canvas", "target/wp1/openform-canvas.bin", "target/wp1/openform-canvas.wp2app", name="OpenForm Canvas", kind=package.KIND_APP, model="wp2", abi_minor=4)
 pack_one("fw/target/thumbv7em-none-eabi/release/openform-games", "target/wp1/openform-games.bin", "target/wp1/openform-games.wp2app", name="Docklys Games", kind=package.KIND_APP, model="wp2", abi_minor=4)
+pack_one("fw/target/thumbv7em-none-eabi/release/wp1-stealth-vault", "target/wp1/wp1-stealth-vault.bin", "target/wp1/wp1-stealth-vault.wp2app", name="Stealth Vault", kind=package.KIND_APP, model="wp2", abi_minor=4)
 
 STANDALONE_GAMES = [
     ("openform-arcade", "Circle Pong"),

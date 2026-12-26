@@ -35,6 +35,8 @@ CMD_MSG = 0x90A5
 
 SLOT_LOADER = 0xFF
 SLOT_CLEAR_GUARDS = 0xFE
+SLOT_SAFE_MODE = 0xFD
+SLOT_CORE = 0xFC
 MAX_CHUNK = 240
 MSG_MAGIC = b"WP1M"
 PUSH_HEADER = struct.Struct("<BBI")
@@ -64,10 +66,23 @@ class Wp1Info:
     accel_xyz: tuple[float, float, float]
     hr_bpm: int
     hr_valid: int
+    flags: int = 0
 
     @property
     def installed_slots(self) -> list[int]:
         return [i for i in range(16) if (self.slot_mask >> i) & 1]
+
+    @property
+    def auth_required(self) -> bool:
+        return bool(self.flags & 1)
+
+    @property
+    def core_present(self) -> bool:
+        return bool(self.flags & 2)
+
+    @property
+    def safe_mode(self) -> bool:
+        return bool(self.flags & 4)
 
 
 def _align_up(value: int, step: int = AOTA_ALIGN) -> int:
@@ -279,13 +294,17 @@ def build_aota_wp1(
     return rebuilt
 
 
-# Critical stock views whose 24-byte descriptors must stay untouched in any daily-driver WP1 build.
+# Critical stock recovery/OTA/power/settings views whose 24-byte descriptors must stay 100% untouched in flash.
 CRITICAL_RECOVERY_VIEWS = (
     (0x000F, "ota_view"),
     (0x0072, "ota_success_view"),
     (0x0073, "ota_fail_view_"),
-    (0x0010, "clock"),
+    (0x001C, "power_view"),
+    (0x001D, "power_restart_view"),
+    (0x001E, "poweroff_view"),
+    (0x002F, "welcome_view"),
     (0x0031, "watch_setlist"),
+    (0x008A, "pair_prompt_view"),
 )
 
 
@@ -355,16 +374,30 @@ def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
         cave_end = firmware.WP1_STUB_OFFSET + firmware.WP1_STUB_MAX
         if cand_app[firmware.WP1_STUB_OFFSET:firmware.WP1_STUB_OFFSET + 4] != b"WP1S":
             raise ValueError("missing WP1S stub header at 0x10000340")
+        stub_ver = struct.unpack_from("<I", cand_app, firmware.WP1_STUB_OFFSET + 4)[0]
 
         # Only the exact allowlisted sites outside [0x000..0x200) ACTH header and [0x340..0x1000) cave may differ.
-        applist_proc_off = (firmware.WP1_APPLIST_VIEW_REC - firmware.APP_VBASE) + 4
         longview_off = firmware.WP1_TEST_LONGVIEW_REC - firmware.APP_VBASE
         ble_off = firmware.WP1_BLE_CALL - firmware.APP_VBASE
         allowed_offsets = (
-            set(range(applist_proc_off, applist_proc_off + 4))
-            | set(range(longview_off, longview_off + firmware.VIEW_RECORD.size))
+            set(range(longview_off, longview_off + firmware.VIEW_RECORD.size))
             | set(range(ble_off, ble_off + 4))
         )
+        if stub_ver >= 4:
+            for rec_va, _ in firmware.WP1_SURFACE_VIEWS:
+                off = (rec_va - firmware.APP_VBASE) + 4
+                allowed_offsets.update(range(off, off + 4))
+            for va in (
+                firmware.WP1_BOOT_CALL,
+                firmware.WP1_KEY_CALL,
+                firmware.WP1_KEY_CB_LIT,
+                firmware.WP1_KEY_WL_SLOT,
+            ):
+                off = va - firmware.APP_VBASE
+                allowed_offsets.update(range(off, off + 4))
+        else:
+            applist_proc_off = (firmware.WP1_APPLIST_VIEW_REC - firmware.APP_VBASE) + 4
+            allowed_offsets.update(range(applist_proc_off, applist_proc_off + 4))
         unexpected = [
             off for off in range(cave_end, len(stock_app))
             if cand_app[off] != stock_app[off] and off not in allowed_offsets
@@ -452,6 +485,7 @@ def parse_info(raw: bytes) -> Wp1Info:
         accel_xyz=(ax, ay, az),
         hr_bpm=hr_bpm,
         hr_valid=hr_valid,
+        flags=_r0,
     )
 
 
@@ -467,7 +501,7 @@ def parse_status(raw: bytes) -> int:
 
 def build_push_chunks(slot: int, data: bytes, chunk_size: int = MAX_CHUNK) -> Iterator[bytes]:
     """Splits a package into CMD_PUSH payloads: [slot, flags, u32 offset_le, data...]."""
-    if slot != SLOT_LOADER and not 0 <= slot < 16:
+    if slot not in (SLOT_LOADER, SLOT_CORE) and not 0 <= slot < 16:
         raise ValueError(f"invalid WP1 slot {slot:#x}")
     if not 1 <= chunk_size <= MAX_CHUNK:
         raise ValueError(f"chunk_size must be 1..{MAX_CHUNK}")
@@ -508,6 +542,8 @@ class Wp1BleClient:
         self.chunk_size = MAX_CHUNK
         self._buf = b""
         self._seq = 0
+        self._session_key: bytes | None = None
+        self._encrypt_cmd: bool = False
 
     async def attach(self) -> None:
         import asyncio
@@ -518,7 +554,7 @@ class Wp1BleClient:
         acquire = getattr(getattr(client, "_backend", None), "_acquire_mtu", None)
         if acquire is not None:
             await acquire()
-        room = getattr(client, "mtu_size", 0) - 3 - link.HEADER.size - PUSH_HEADER.size
+        room = getattr(client, "mtu_size", 0) - 3 - link.HEADER.size - PUSH_HEADER.size - 20
         if room >= 64:  # else a full chunk goes as one long write
             self.chunk_size = min(MAX_CHUNK, room)
         await self.gatt.subscribe(link.CMD_N, self._feed)
@@ -549,12 +585,24 @@ class Wp1BleClient:
         import asyncio
         assert self.replies is not None
         self._seq = (self._seq + 1) & 0x7FFF or 1
-        pkt = frame_wp1(cmd_id, payload, seq=self._seq)
+        use_aes = self._encrypt_cmd and cmd_id != CMD_INFO
+        wire_payload = payload
+        if use_aes:
+            if self._session_key is None:
+                raise PermissionError("WP1 v4 stub requires authenticate(K1) before sending encrypted commands")
+            wire_payload = link.encrypt(self._session_key, payload)
+        pkt = frame_wp1(cmd_id, wire_payload, seq=self._seq)
         await self.gatt.write(link.CMD_W, pkt, response=False)
         async with asyncio.timeout(timeout):
             while True:
                 seq, c2, body = await self.replies.get()
                 if (seq, c2) == (self._seq, cmd_id):
+                    if use_aes:
+                        # Unencrypted 4-byte WP1 error (e.g. -13 EACCES) is returned verbatim by stub on auth reject
+                        if len(body) == 4 and body[:3] == b"WP1":
+                            return body
+                        assert self._session_key is not None
+                        return link.decrypt(self._session_key, body)
                     return body
 
     async def _secure(self, c2: int, payload: bytes, expect: int, key: bytes) -> bytes:
@@ -567,21 +615,25 @@ class Wp1BleClient:
                     return link.decrypt(key, body)
 
     async def authenticate(self, key: bytes) -> None:
-        """The stock reconnect handshake with the pairing's K1. Without it the watch hangs up after about 17 s,
-        whatever the traffic; the stub's own commands don't need it. Sends no 0x8004 time sync (see link.py)."""
+        """The stock reconnect handshake with the pairing's K1. Derives and caches the live 16-byte
+        AES-128-CBC session key (`0x1800D147`) used by WP1 stub v4 (ABI 1.2) for 0x90A1..=0x90FF."""
         await self._secure(0x8049, link.PHONE, 0x0049, key)
         nonce = await self._secure(0x804B, bytes([0xA5]), 0x004C, key)
-        await self._secure(0x804D, bytes([0xA5]), 0x0004, link.session_key(nonce, key))
+        skey = link.session_key(nonce, key)
+        await self._secure(0x804D, bytes([0xA5]), 0x0004, skey)
+        self._session_key = skey
 
     async def info(self) -> Wp1Info:
-        return parse_info(await self._request(CMD_INFO))
+        info = parse_info(await self._request(CMD_INFO))
+        self._encrypt_cmd = info.abi_major == 1 and info.abi_minor >= 2 and info.auth_required
+        return info
 
     async def push(self, slot: int, data: bytes, *, validate_package: bool = True, tries: int = 3) -> None:
         if validate_package:
             pkg = package.parse(data)
-            if slot == SLOT_LOADER and (pkg.kind != package.KIND_LOADER or pkg.model != "wp1"):
-                raise ValueError("slot 0xFF requires a WP1 loader package (model=wp1)")
-            if slot != SLOT_LOADER and pkg.kind != package.KIND_APP:
+            if slot in (SLOT_LOADER, SLOT_CORE) and (pkg.kind != package.KIND_LOADER or pkg.model != "wp1"):
+                raise ValueError(f"slot {slot:#x} requires a WP1 loader/core package (model=wp1)")
+            if slot not in (SLOT_LOADER, SLOT_CORE) and pkg.kind != package.KIND_APP:
                 raise ValueError(f"slot {slot} requires an app package (KIND_APP)")
         for payload in build_push_chunks(slot, data, self.chunk_size):
             for left in reversed(range(tries)):  # a chunk writes at its own offset: repeating it is harmless
@@ -597,6 +649,9 @@ class Wp1BleClient:
 
     async def clear_guards(self) -> None:
         parse_status(await self._request(CMD_DELETE, bytes([SLOT_CLEAR_GUARDS])))
+
+    async def set_safe_mode(self) -> None:
+        parse_status(await self._request(CMD_DELETE, bytes([SLOT_SAFE_MODE])))
 
     async def motor(self, strength: int = 220, pattern: int = 0) -> None:
         if not 0 <= strength <= 255:

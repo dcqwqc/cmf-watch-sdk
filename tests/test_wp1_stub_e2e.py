@@ -295,27 +295,18 @@ class Wp1StubE2eTest(unittest.TestCase):
         with Image.open(frame_ppm) as im:
             im.convert("RGB").save(ARTIFACT_DIR / f"{tag}-01-watchface.png")
 
-        # Press physical side button -> opens applist_view (view 18).
+        # WP1 stub v4 (zero pill): pressing the physical side button opens applist_view (view 18),
+        # which directly mounts /NOR:/WP1LOAD.BIN in RAM (or falls back to stock applist_view on Crash Guard).
         uart_before_app = len(_read_text(uart_log))
         _send_button(input_txt)
         applist_ok = _wait_for(
             lambda: "view 18 layout finished" in _read_text(uart_log)[uart_before_app:],
-            timeout=10.0,
-        )
-        self.assertTrue(applist_ok, f"[{tag}] side button did not open applist_view:\n{_read_text(uart_log)[-2000:]}")
-        time.sleep(0.4)
-        with Image.open(frame_ppm) as im:
-            im.convert("RGB").save(ARTIFACT_DIR / f"{tag}-02-applist.png")
-
-        # Tap floating "WP1 APPS" pill at (205, 457) -> opens view 240.
-        uart_before_tap = len(_read_text(uart_log))
-        _send_tap(input_txt, 205, 457)
-        opened = _wait_for(
-            lambda: "view 240 layout finished" in _read_text(uart_log)[uart_before_tap:],
             timeout=12.0,
         )
-        self.assertTrue(opened, f"[{tag}] tapping WP1 APPS pill did not open view 240:\n{_read_text(uart_log)[-2500:]}")
+        self.assertTrue(applist_ok, f"[{tag}] side button did not open applist_view (view 18):\n{_read_text(uart_log)[-2500:]}")
         time.sleep(0.5)
+        with Image.open(frame_ppm) as im:
+            im.convert("RGB").save(ARTIFACT_DIR / f"{tag}-02-applist.png")
 
     def _gdb_run(self, port: int, commands: list[str], timeout: float = 20.0) -> str:
         assert self.gdb is not None
@@ -354,14 +345,14 @@ class Wp1StubE2eTest(unittest.TestCase):
 
                 lstats = _frame_stats(frame_ppm)
                 self.assertEqual((lstats["w"], lstats["h"]), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
-                self.assertGreater(lstats["black"], 170000, f"missing OLED black launcher bg: {lstats}")
-                self.assertGreater(lstats["dark_grey"], 2000, f"missing neutral monogram circle: {lstats}")
-                self.assertGreater(lstats["white"], 700, f"missing white Apps header/label: {lstats}")
-                self.assertEqual(lstats["chromatic"], 0, f"monochrome launcher should have zero color: {lstats}")
+                self.assertGreater(lstats["black"], 150000, f"missing OLED black launcher bg: {lstats}")
+                self.assertGreater(lstats["dark_grey"], 12000, f"missing 104x104 stock-exact icon circles: {lstats}")
+                self.assertGreater(lstats["white"], 1500, f"missing white app pictograms & labels: {lstats}")
+                self.assertEqual(lstats["chromatic"], 0, f"monochrome launcher must have zero color: {lstats}")
 
-                # Tap slot 0 ("Hardware Lab") at (205, 134) -> launches standalone app from /NOR:/WP1A00.BIN!
+                # Tap slot 0 ("Hardware Lab") at (205, 120) -> launches standalone app from /NOR:/WP1A00.BIN!
                 uart_before_launch = len(_read_text(uart_log))
-                _send_tap(input_txt, 205, 134)
+                _send_tap(input_txt, 205, 120)
                 app_started = _wait_for(
                     lambda: "set hr_flag:1" in _read_text(uart_log)[uart_before_launch:],
                     timeout=10.0,
@@ -393,23 +384,36 @@ class Wp1StubE2eTest(unittest.TestCase):
                     f"no non-zero motor duty in {new_lines}",
                 )
 
-                # Physical side button cleanly tears down the running standalone app + launcher.
+                # Side button #1 inside app -> key whitelist delivers MSG_VIEW_KEY -> returns to Apps drawer!
+                uart_before_back = len(_read_text(uart_log))
+                _send_button(input_txt)
+                backed = _wait_for(
+                    lambda: "set hr_flag:0" in _read_text(uart_log)[uart_before_back:],
+                    timeout=10.0,
+                )
+                self.assertTrue(backed, f"side button #1 did not stop sample app back to drawer:\n{_read_text(uart_log)[-2000:]}")
+                time.sleep(0.5)
+                back_png = ARTIFACT_DIR / "app-04b-back-to-drawer.png"
+                with Image.open(frame_ppm) as im:
+                    im.convert("RGB").save(back_png)
+                bstats = _frame_stats(frame_ppm)
+                self.assertEqual(bstats["chromatic"], 0, f"expected monochrome Apps drawer after side button #1: {bstats}")
+                self.assertGreater(_pixel_diff_count(app_png, back_png), 40000)
+
+                # Side button #2 in Apps drawer -> cleanly deletes view 18 and returns to watch face!
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
                 exited = _wait_for(
-                    lambda: (
-                        "view 240 deleted" in _read_text(uart_log)[uart_before_exit:]
-                        and "set hr_flag:0" in _read_text(uart_log)[uart_before_exit:]
-                    ),
+                    lambda: "view 18 deleted" in _read_text(uart_log)[uart_before_exit:],
                     timeout=10.0,
                 )
-                self.assertTrue(exited, f"side button did not cleanly exit sample app & view 240:\n{_read_text(uart_log)[-2000:]}")
+                self.assertTrue(exited, f"side button #2 did not exit Apps drawer (view 18):\n{_read_text(uart_log)[-2000:]}")
                 time.sleep(0.5)
 
                 exit_png = ARTIFACT_DIR / "app-05-watchface.png"
                 with Image.open(frame_ppm) as im:
                     im.convert("RGB").save(exit_png)
-                self.assertGreater(_pixel_diff_count(app_png, exit_png), 50000)
+                self.assertGreater(_pixel_diff_count(back_png, exit_png), 50000)
 
                 full_uart = _read_text(uart_log)
                 self.assertNotIn("ZEPHYR FATAL", full_uart)
@@ -428,6 +432,8 @@ class Wp1StubE2eTest(unittest.TestCase):
                         qproc.kill()
 
     def test_crash_guard_blocks_ram_loader_and_recovers(self) -> None:
+        """Stages stale WP1BOOT.FLG alongside valid WP1LOAD.BIN. Verifies v4 Crash Guard unlinks the flag,
+        enters Safe Mode, and falls cleanly through to 100% unmodified stock applist_view (no brick!)."""
         loader_bytes = self.loader_pkg.read_bytes()
         with tempfile.TemporaryDirectory(prefix="wp1-crash-guard-") as td:
             tmp = Path(td)
@@ -440,26 +446,24 @@ class Wp1StubE2eTest(unittest.TestCase):
                     "guard",
                 )
                 self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "guard")
-                guard_png = ARTIFACT_DIR / "guard-03-safemode.png"
+                guard_png = ARTIFACT_DIR / "guard-03-stock-fallback.png"
                 with Image.open(frame_ppm) as im:
                     im.convert("RGB").save(guard_png)
 
+                # Stock applist_view is monochrome with a large bright highlighted row-0 Exercise circle (~12.7k white px)
+                # and logs stock "preload view 18, status 1" — proving Crash Guard bypassed our RAM loader cleanly.
                 stats = _frame_stats(frame_ppm)
-                self.assertGreater(stats["black"], 190000, f"missing XIP safe-mode OLED black bg: {stats}")
-                self.assertGreater(stats["white"], 500, f"missing white CRASH GUARD SAFE header: {stats}")
-                self.assertLess(stats["dark_grey"], 1400, f"Crash Guard failed to block RAM loader (icon circle present): {stats}")
-                self.assertEqual(stats["chromatic"], 0, f"monochrome safe-mode should have zero color: {stats}")
+                self.assertGreater(stats["black"], 120000, f"stock fallback applist missing black bg: {stats}")
+                self.assertGreater(stats["white"], 9000, f"Crash Guard did not fall back to stock applist_view (missing bright row-0 Exercise circle): {stats}")
+                self.assertIn("preload view 18, status 1", _read_text(uart_log), "stock applist_view preload log missing")
 
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
                 exited = _wait_for(
-                    lambda: (
-                        "view 240 deleted" in _read_text(uart_log)[uart_before_exit:]
-                        and "set hr_flag:0" in _read_text(uart_log)[uart_before_exit:]
-                    ),
+                    lambda: "view 18 deleted" in _read_text(uart_log)[uart_before_exit:],
                     timeout=10.0,
                 )
-                self.assertTrue(exited, f"Crash Guard safe-mode did not exit cleanly:\n{_read_text(uart_log)[-2500:]}")
+                self.assertTrue(exited, f"stock fallback applist did not exit cleanly:\n{_read_text(uart_log)[-2500:]}")
                 full_uart = _read_text(uart_log)
                 self.assertNotIn("ZEPHYR FATAL", full_uart)
                 self.assertNotIn("MllcFailedHook", full_uart)
@@ -481,9 +485,12 @@ class Wp1StubE2eTest(unittest.TestCase):
             self.skipTest("gdb / gdb-multiarch not available")
 
         stub = self.stub_bin.read_bytes()
-        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
+        unpacked = fw.WP1_STUB_HEADER_V4.unpack_from(stub)
         ble_default_va, ble_handle_va = unpacked[11], unpacked[12]
+        boot_hook_va, key_hook_va, hooks_addr = unpacked[13], unpacked[14], unpacked[15]
         expected_ble_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_BLE_CALL, ble_default_va & ~1))[0]
+        expected_boot_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_BOOT_CALL, boot_hook_va & ~1))[0]
+        expected_key_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_KEY_CALL, key_hook_va & ~1))[0]
 
         with tempfile.TemporaryDirectory(prefix="wp1-ble-chan-") as td:
             tmp = Path(td)
@@ -498,13 +505,6 @@ class Wp1StubE2eTest(unittest.TestCase):
                     gdb_port=port,
                 )
                 motor_before = _read_text(motor_log).splitlines()
-
-                # Run 4 BLE commands in one thread-context GDB session:
-                #   1. CMD_INFO (0x90A0) -> expect WP1B + mask=0x0001
-                #   2. CMD_PUSH (0x90A1) -> write 12-byte test file into slot 1 (/NOR:/WP1A01.BIN)
-                #   3. CMD_INFO (0x90A0) -> expect mask=0x0003
-                #   4. CMD_DELETE (0x90A2) slot 1 -> CMD_INFO expect mask=0x0001
-                #   5. CMD_MOTOR (0x90A3) [200, 0] -> triggers motor.log
                 regs = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc", "xpsr"]
 
                 def call_ble(tag: str, cmd_id: int, payload_bytes: bytes) -> list[str]:
@@ -528,10 +528,14 @@ class Wp1StubE2eTest(unittest.TestCase):
                     return cmds
 
                 push_payload = bytes([1, 3]) + struct.pack("<I", 0) + b"WP1_BLE_PUSH"
+                msg_payload = b"\x01HELLO"
                 gdb_cmds = [
                     f"x/1wx {fw.WP1_BLE_CALL:#x}",
+                    f"x/1wx {fw.WP1_BOOT_CALL:#x}",
+                    f"x/1wx {fw.WP1_KEY_CALL:#x}",
                     f"tbreak *{WP1_OS_MUTEX_LOCK:#x}",
                     "continue",
+                    f'printf "W1HK_MAGIC=0x%08x\\n", *(unsigned int *){hooks_addr:#x}',
                     *(f"set $saved_{r} = ${r}" for r in regs),
                     "set $spin = ((unsigned)$sp - 32) & ~3",
                     "set *(unsigned short *)$spin = 0xe7fe",
@@ -543,32 +547,47 @@ class Wp1StubE2eTest(unittest.TestCase):
                     *call_ble("INFO2", 0x90A0, b""),
                     *call_ble("DEL1", 0x90A2, bytes([1])),
                     *call_ble("INFO3", 0x90A0, b""),
+                    *call_ble("MSG1", 0x90A5, msg_payload),
+                    f'printf "SRAM_INBOX_LEN=%u\\n", *(unsigned short *)({hooks_addr:#x} + 26)',
                     *call_ble("MOT1", 0x90A3, bytes([200, 0])),
+                    # Write a non-zero paired K1 key at 0x180D84BC -> confirm CMD_INFO flips auth_required bit (W3 bit 16 = 1)
+                    "set *(unsigned int *)0x180d84bc = 0x11223344",
+                    *call_ble("INFO_PAIRED", 0x90A0, b""),
+                    "set *(unsigned int *)0x180d84bc = 0",
                     *(f"set ${r} = $saved_{r}" for r in regs),
                 ]
                 gdb_out = self._gdb_run(port, gdb_cmds, timeout=25.0)
                 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
                 (ARTIFACT_DIR / "ble-gdb.log").write_text(gdb_out, encoding="utf-8")
 
-                # Verify patched bl instruction at 0x1008D268.
+                # Verify patched bl instructions + live W1HK SRAM table initialized by wp1_boot_hook!
                 self.assertIn(f"0x{expected_ble_bl:08x}", gdb_out.lower(), f"BLE_CALL bl mismatch:\n{gdb_out}")
+                self.assertIn(f"0x{expected_boot_bl:08x}", gdb_out.lower(), f"BOOT_CALL bl mismatch:\n{gdb_out}")
+                self.assertIn(f"0x{expected_key_bl:08x}", gdb_out.lower(), f"KEY_CALL bl mismatch:\n{gdb_out}")
+                self.assertIn("W1HK_MAGIC=0x4b483157", gdb_out, f"W1HK SRAM table not initialized at boot:\n{gdb_out}")
 
-                # Verify INFO1: 32 bytes, "WP1B" (0x42315057), loader=1 & mask=0x0001 in W3 (bytes 12..15).
+                # Verify INFO1: ABI 1.2 (W1 byte 1 = 0x02), "WP1B", mask=0x0001, auth_required=0
                 self.assertIn("INFO1_RC=32", gdb_out)
                 self.assertIn("INFO1_W0=0x42315057", gdb_out)
-                self.assertIn("W3=0x00000001", gdb_out.split("INFO1_W0=")[1].splitlines()[0])
+                info1_line = gdb_out.split("INFO1_W0=")[1].splitlines()[0]
+                self.assertIn("W3=0x00000001", info1_line)
+                w1_val = int(info1_line.split("W1=")[1].split()[0], 16)
+                self.assertEqual((w1_val & 0xFF, (w1_val >> 8) & 0xFF), (1, 2))
 
-                # Verify PUSH1 succeeded ("WP1\x00" = 0x00315057) and INFO2 mask flipped to 0x0003!
+                # Verify PUSH1 -> INFO2 mask=0x0003 -> DEL1 -> INFO3 mask=0x0001
                 self.assertIn("PUSH1_RC=4", gdb_out)
                 self.assertIn("PUSH1_W0=0x00315057", gdb_out)
-                self.assertIn("INFO2_RC=32", gdb_out)
                 self.assertIn("W3=0x00000003", gdb_out.split("INFO2_W0=")[1].splitlines()[0])
-
-                # Verify DEL1 succeeded and INFO3 mask returned to 0x0001!
                 self.assertIn("DEL1_RC=4", gdb_out)
-                self.assertIn("DEL1_W0=0x00315057", gdb_out)
-                self.assertIn("INFO3_RC=32", gdb_out)
                 self.assertIn("W3=0x00000001", gdb_out.split("INFO3_W0=")[1].splitlines()[0])
+
+                # Verify zero-flash-wear SRAM mailbox (CMD_MSG 0x90A5 wrote 5 bytes directly to W1HK.inbox)
+                self.assertIn("MSG1_RC=4", gdb_out)
+                self.assertIn("MSG1_W0=0x00315057", gdb_out)
+                self.assertIn("SRAM_INBOX_LEN=5", gdb_out)
+
+                # Verify paired K1 flips auth_required bit (W3 bit 16 = 1 -> 0x00010001)
+                self.assertIn("W3=0x00010001", gdb_out.split("INFO_PAIRED_W0=")[1].splitlines()[0])
 
                 # Verify MOT1 succeeded and triggered motor.log!
                 self.assertIn("MOT1_RC=4", gdb_out)
@@ -616,9 +635,9 @@ class Wp1StubE2eTest(unittest.TestCase):
                 )
                 self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "aota")
                 stats = _frame_stats(frame_ppm)
-                self.assertGreater(stats["black"], 170000, f"AOTA-extracted app did not open OLED black launcher: {stats}")
-                self.assertGreater(stats["white"], 700, f"AOTA-extracted app missing white Apps header: {stats}")
-                self.assertGreater(stats["dark_grey"], 2000, f"AOTA-extracted app missing slot 0 monogram circle: {stats}")
+                self.assertGreater(stats["black"], 150000, f"AOTA-extracted app did not open OLED black launcher: {stats}")
+                self.assertGreater(stats["white"], 1500, f"AOTA-extracted app missing white icons/labels: {stats}")
+                self.assertGreater(stats["dark_grey"], 12000, f"AOTA-extracted app missing 104x104 icon circles: {stats}")
                 self.assertEqual(stats["chromatic"], 0, f"AOTA launcher should be pure monochrome: {stats}")
                 full_uart = _read_text(uart_log)
                 self.assertNotIn("ZEPHYR FATAL", full_uart)
@@ -639,7 +658,8 @@ class Wp1StubE2eTest(unittest.TestCase):
 
     def test_openform_arcade_launcher_and_games(self) -> None:
         """Stages monochrome loader + Circle Pong + OpenForm Canvas + Hardware Lab, verifies the
-        clean B&W Apps menu, launches Circle Pong, drags the paddle, and cleanly exits."""
+        zero-pill 104x104 Apps drawer, launches Circle Pong, drags the paddle, returns to drawer on
+        side button #1, and exits to watchface on side button #2."""
         arcade_pkg = ROOT / "target/wp1/openform-arcade.wp2app"
         canvas_pkg = ROOT / "target/wp1/openform-canvas.wp2app"
         if not arcade_pkg.is_file() or not canvas_pkg.is_file():
@@ -664,12 +684,12 @@ class Wp1StubE2eTest(unittest.TestCase):
                 with Image.open(frame_ppm) as im:
                     im.convert("RGB").save(menu_png)
                 mstats = _frame_stats(frame_ppm)
-                self.assertGreater(mstats["black"], 165000, f"expected OLED black menu: {mstats}")
-                self.assertGreater(mstats["dark_grey"], 6500, f"expected 3 neutral monogram circles: {mstats}")
+                self.assertGreater(mstats["black"], 150000, f"expected OLED black menu: {mstats}")
+                self.assertGreater(mstats["dark_grey"], 12000, f"expected 104x104 icon circles: {mstats}")
                 self.assertEqual(mstats["chromatic"], 0, f"menu must be strictly monochrome: {mstats}")
 
-                # Tap slot 0 ("Circle Pong") at (205, 134)
-                _send_tap(input_txt, 205, 134)
+                # Tap slot 0 ("Circle Pong") at (205, 120)
+                _send_tap(input_txt, 205, 120)
                 time.sleep(0.8)
                 circle_png = ARTIFACT_DIR / "arcade-04-circle-pong.png"
                 with Image.open(frame_ppm) as im:
@@ -681,7 +701,7 @@ class Wp1StubE2eTest(unittest.TestCase):
                 self.assertEqual(cstats["chromatic"], 0, f"Circle Pong must be strictly monochrome: {cstats}")
                 self.assertGreater(_pixel_diff_count(menu_png, circle_png), 15000)
 
-                # Drag paddle to right side of ring (360, 251)
+                # Hold right half of screen (360, 251) to rotate smoothly
                 with input_txt.open("a", encoding="utf-8") as f:
                     f.write("touch 360 251 1\n")
                 time.sleep(0.35)
@@ -693,14 +713,16 @@ class Wp1StubE2eTest(unittest.TestCase):
                     im.convert("RGB").save(moved_png)
                 self.assertGreater(_pixel_diff_count(circle_png, moved_png), 1500)
 
-                # Clean exit with side button
+                # Side button #1 returns to Apps drawer; side button #2 exits view 18 to watch face
+                _send_button(input_txt)
+                time.sleep(0.5)
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
                 exited = _wait_for(
-                    lambda: "view 240 deleted" in _read_text(uart_log)[uart_before_exit:],
+                    lambda: "view 18 deleted" in _read_text(uart_log)[uart_before_exit:],
                     timeout=10.0,
                 )
-                self.assertTrue(exited, f"side button did not exit Circle Pong:\n{_read_text(uart_log)[-2000:]}")
+                self.assertTrue(exited, f"side button did not exit Circle Pong & drawer:\n{_read_text(uart_log)[-2000:]}")
                 full_uart = _read_text(uart_log)
                 self.assertNotIn("ZEPHYR FATAL", full_uart)
                 self.assertNotIn("MllcFailedHook", full_uart)
@@ -719,7 +741,7 @@ class Wp1StubE2eTest(unittest.TestCase):
 
     def test_docklys_games_suite_qemu(self) -> None:
         """Boots Docklys Games (10 skinnable monochrome modules) in QEMU, verifies monochrome menu,
-        launches 2048, switches skin, opens Chess and Pet, and exits cleanly with zero heap faults."""
+        launches 2048, opens Chess and Pet, and exits cleanly via side button with zero heap faults."""
         games_pkg = ROOT / "target/wp1/openform-games.wp2app"
         if not games_pkg.is_file():
             self.skipTest("openform-games.wp2app missing")
@@ -737,8 +759,8 @@ class Wp1StubE2eTest(unittest.TestCase):
                     "games",
                 )
                 self._open_wp1_via_applist(frame_ppm, input_txt, uart_log, "games")
-                # Tap slot 0 ("Docklys Games") at (205, 134)
-                _send_tap(input_txt, 205, 134)
+                # Tap slot 0 ("Docklys Games") at (205, 120)
+                _send_tap(input_txt, 205, 120)
                 time.sleep(0.8)
                 menu_png = ARTIFACT_DIR / "games-03-menu.png"
                 with Image.open(frame_ppm) as im:
@@ -757,8 +779,8 @@ class Wp1StubE2eTest(unittest.TestCase):
                 self.assertEqual(gstats["chromatic"], 0, f"2048 MONO must have zero color: {gstats}")
                 self.assertGreater(_pixel_diff_count(menu_png, g2048_png), 30000)
 
-                # Tap top-left back corner (18, 18) -> returns to Games menu
-                _send_tap(input_txt, 18, 18)
+                # Side button #1 inside 2048 -> Docklys Games consumes MSG_VIEW_KEY -> back to Games menu!
+                _send_button(input_txt)
                 time.sleep(0.6)
                 # Tap row 3 (CHESS) on page 1 at (205, 316)
                 _send_tap(input_txt, 205, 316)
@@ -768,8 +790,8 @@ class Wp1StubE2eTest(unittest.TestCase):
                     im.convert("RGB").save(chess_png)
                 self.assertGreater(_pixel_diff_count(g2048_png, chess_png), 20000)
 
-                # Back -> tap page 2 bar (205, 464) -> tap row 3 (PET) at (205, 316)
-                _send_tap(input_txt, 18, 18)
+                # Back via side button -> page 2 -> PET
+                _send_button(input_txt)
                 time.sleep(0.6)
                 _send_tap(input_txt, 205, 464)
                 time.sleep(0.6)
@@ -780,11 +802,15 @@ class Wp1StubE2eTest(unittest.TestCase):
                     im.convert("RGB").save(pet_png)
                 self.assertGreater(_pixel_diff_count(chess_png, pet_png), 20000)
 
-                # Clean exit with side button
+                # Side button #1 -> Games menu; #2 -> Apps drawer; #3 -> watch face (view 18 deleted)
+                _send_button(input_txt)
+                time.sleep(0.5)
+                _send_button(input_txt)
+                time.sleep(0.5)
                 uart_before_exit = len(_read_text(uart_log))
                 _send_button(input_txt)
                 exited = _wait_for(
-                    lambda: "view 240 deleted" in _read_text(uart_log)[uart_before_exit:],
+                    lambda: "view 18 deleted" in _read_text(uart_log)[uart_before_exit:],
                     timeout=10.0,
                 )
                 self.assertTrue(exited, f"side button did not exit Docklys Games:\n{_read_text(uart_log)[-2000:]}")

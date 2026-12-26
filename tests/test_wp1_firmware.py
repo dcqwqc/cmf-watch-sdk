@@ -172,23 +172,44 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
         self.assertEqual(patched[0x200:fw.WP1_STUB_OFFSET], stock[0x200:fw.WP1_STUB_OFFSET])
         self.assertEqual(patched[fw.WP1_STUB_OFFSET:fw.WP1_STUB_OFFSET + len(stub)], stub)
 
-        # Outside ACTH header and cave, ONLY applist_view.proc, test_longview slot, and WP1_BLE_CALL differ.
-        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        # Outside ACTH header and cave, ONLY the allowlisted hook sites may differ.
+        stub_ver = struct.unpack_from("<I", stub, 4)[0]
         lv_off = fw.WP1_TEST_LONGVIEW_REC - fw.APP_VBASE
         ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
         allowed = (
-            set(range(applist_proc_off, applist_proc_off + 4))
-            | set(range(lv_off, lv_off + fw.VIEW_RECORD.size))
+            set(range(lv_off, lv_off + fw.VIEW_RECORD.size))
             | set(range(ble_off, ble_off + 4))
         )
+        if stub_ver >= 4:
+            for rec_va, _ in fw.WP1_SURFACE_VIEWS:
+                off = (rec_va - fw.APP_VBASE) + 4
+                allowed.update(range(off, off + 4))
+            for va in (fw.WP1_BOOT_CALL, fw.WP1_KEY_CALL, fw.WP1_KEY_CB_LIT, fw.WP1_KEY_WL_SLOT):
+                off = va - fw.APP_VBASE
+                allowed.update(range(off, off + 4))
+        else:
+            applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+            allowed.update(range(applist_proc_off, applist_proc_off + 4))
+
         unexpected = [
             off for off in range(fw.WP1_STUB_OFFSET + fw.WP1_STUB_MAX, len(stock))
             if patched[off] != stock[off] and off not in allowed
         ]
         self.assertEqual(unexpected, [])
 
-        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
-        self.assertEqual(struct.unpack_from("<I", patched, applist_proc_off)[0], unpacked[10])
+        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        if stub_ver >= 4:
+            unpacked = fw.WP1_STUB_HEADER_V4.unpack_from(stub)
+            self.assertEqual(unpacked[15], fw.WP1_HOOKS_SRAM_ADDR)
+            for rec_va, _ in fw.WP1_SURFACE_VIEWS:
+                self.assertEqual(struct.unpack_from("<I", patched, (rec_va - fw.APP_VBASE) + 4)[0], unpacked[10])
+            self.assertEqual(patched[fw.WP1_BOOT_CALL - fw.APP_VBASE:fw.WP1_BOOT_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_BOOT_CALL, unpacked[13] & ~1))
+            self.assertEqual(patched[fw.WP1_KEY_CALL - fw.APP_VBASE:fw.WP1_KEY_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_KEY_CALL, unpacked[14] & ~1))
+            self.assertEqual(struct.unpack_from("<I", patched, fw.WP1_KEY_CB_LIT - fw.APP_VBASE)[0], unpacked[14])
+            self.assertEqual(patched[fw.WP1_KEY_WL_SLOT - fw.APP_VBASE:fw.WP1_KEY_WL_SLOT - fw.APP_VBASE + 4], fw.WP1_NEW_KEY_WL_PAIR)
+        else:
+            unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
+            self.assertEqual(struct.unpack_from("<I", patched, applist_proc_off)[0], unpacked[10])
         self.assertEqual(patched[ble_off:ble_off + 4], fw.thumb_bl(fw.WP1_BLE_CALL, unpacked[11] & ~1))
 
         # ui_view_create boundary literals and neighbor literals remain identical to stock.

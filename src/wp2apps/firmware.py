@@ -223,12 +223,36 @@ WP1_TEST_LONGVIEW_REC = 0x100374C8
 WP1_STOCK_TEST_LONGVIEW = VIEW_RECORD.pack(0x10166EB5, 0x10125B73, 0, 0, 0x0023, 0x0102, 410, 1004)
 # `bl wewear_ble_read_payload` in wewear_ble_dispatcher's unknown-cmd branch (docs/recon-wp1.md Section 8).
 WP1_BLE_CALL, WP1_STOCK_BLE_READ = 0x1008D268, 0x10088ED8
+# v4 "never flash again" hooks: 10 user-facing view-table procs + boot hook + global side-button hook + key whitelist.
+WP1_SURFACE_VIEWS = (
+    (0x100371F8, 0x10049AE5),  # 0x0010 clock
+    (0x10037210, 0x1004A2C5),  # 0x0001 main
+    (0x10037498, 0x10054A71),  # 0x0012 applist_view
+    (0x10037768, 0x100619D9),  # 0x004B activity_record
+    (0x100377E0, 0x1006314D),  # 0x0044 weather_view
+    (0x100378A0, 0x10071D7D),  # 0x0014 heart_view
+    (0x10037948, 0x10075EAD),  # 0x0046 sleep_view
+    (0x100379D8, 0x100787C5),  # 0x0015 messagelist_view
+    (0x10037A08, 0x10079AC1),  # 0x007F call_tag
+    (0x10037B10, 0x1007F171),  # 0x0022 aod_clock
+)
+WP1_BOOT_CALL, WP1_STOCK_VIEW_STACK_INIT = 0x10049186, 0x10110968
+WP1_KEY_CALL, WP1_KEY_CB_LIT, WP1_STOCK_KEY_HANDLE = 0x100493FA, 0x10049414, 0x10048D59
+# Key-forwarding whitelist (0x101593D2): replace 2 dead regulatory-info slots (0x007D reguinfo, 0x007E lawinfo)
+# with 0x0012 (applist_view) and 0x00F0 (wp1_app_view) so RAM apps receive MSG_VIEW_KEY on side-button press.
+WP1_KEY_WL_SLOT = 0x101593D2 + 44
+WP1_STOCK_KEY_WL_PAIR = struct.pack("<HH", 0x007D, 0x007E)
+WP1_NEW_KEY_WL_PAIR = struct.pack("<HH", 0x0012, WP1_VIEW_ID)
+WP1_HOOKS_SRAM_ADDR = 0x183F0C40
+
 WP1_STUB_HEADER = struct.Struct("<4sIHHHHIIII")
-# version 2 adds applist_proc: replaces applist_view (0x0012)'s proc in the relocated view table.
+# version 2 adds applist_proc: replaces applist_view (0x0012)'s proc in the view table.
 WP1_STUB_HEADER_V2 = struct.Struct("<4sIHHHHIIIII")
 # version 3 adds ble_default (replaces bl at WP1_BLE_CALL) and ble_handle (direct command handler).
 WP1_STUB_HEADER_V3 = struct.Struct("<4sIHHHHIIIIIII")
-WP1_HEADERS = {1: WP1_STUB_HEADER, 2: WP1_STUB_HEADER_V2, 3: WP1_STUB_HEADER_V3}
+# version 4 ("never flash again"): adds boot_hook, key_hook, hooks_addr; applist_proc becomes unified surface_proc.
+WP1_STUB_HEADER_V4 = struct.Struct("<4sIHHHHIIIIIIIIII")
+WP1_HEADERS = {1: WP1_STUB_HEADER, 2: WP1_STUB_HEADER_V2, 3: WP1_STUB_HEADER_V3, 4: WP1_STUB_HEADER_V4}
 # list style descriptor +0xC: its layout; the same slot of the waterfall style ("Grid View", 0x101EB184)
 APPLIST_LAYOUT = 0x101EB160
 STOCK_APPLIST_LAYOUT = 0x1005EEE5
@@ -807,14 +831,18 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
         raise ValueError(f"wp1 stub takes {len(stub):#x} bytes; cave limit is {WP1_STUB_MAX:#x}")
     applist_proc = WP1_STUB_HEADER_V2.unpack_from(stub)[10] if version >= 2 else 0
     ble_default, ble_handle = WP1_STUB_HEADER_V3.unpack_from(stub)[11:13] if version >= 3 else (0, 0)
+    boot_hook, key_hook, hooks_addr = WP1_STUB_HEADER_V4.unpack_from(stub)[13:16] if version >= 4 else (0, 0, 0)
     base = APP_VBASE + WP1_STUB_OFFSET
     code_ptrs = (
         [view_proc, read_accel, set_hr]
         + ([applist_proc] if applist_proc else [])
         + ([ble_default, ble_handle] if version >= 3 else [])
+        + ([boot_hook, key_hook] if version >= 4 else [])
     )
     if not all(p & 1 and base <= (p & ~1) < base + len(stub) for p in code_ptrs):
         raise ValueError("bad wp1 stub header: code pointer outside stub")
+    if version >= 4 and hooks_addr != WP1_HOOKS_SRAM_ADDR:
+        raise ValueError(f"bad wp1 stub v4 hooks_addr {hooks_addr:#x}")
     if not base <= view_name < base + len(stub):
         raise ValueError("bad wp1 stub header: view_name outside stub")
     if len(out) != WP1_STOCK_APP_SIZE:
@@ -823,7 +851,14 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
     if any(b != 0xFF for b in cave):
         raise ValueError("wp1 0x340..0x1000 alignment cave is not untouched 0xFF")
     out[WP1_STUB_OFFSET:WP1_STUB_OFFSET + len(stub)] = stub
-    if applist_proc:
+    if version >= 4:
+        for rec_va, stock_proc in WP1_SURFACE_VIEWS:
+            put(out, rec_va + 4, struct.pack("<I", stock_proc), struct.pack("<I", applist_proc))
+        put(out, WP1_BOOT_CALL, thumb_bl(WP1_BOOT_CALL, WP1_STOCK_VIEW_STACK_INIT), thumb_bl(WP1_BOOT_CALL, boot_hook & ~1))
+        put(out, WP1_KEY_CALL, thumb_bl(WP1_KEY_CALL, WP1_STOCK_KEY_HANDLE & ~1), thumb_bl(WP1_KEY_CALL, key_hook & ~1))
+        put(out, WP1_KEY_CB_LIT, struct.pack("<I", WP1_STOCK_KEY_HANDLE), struct.pack("<I", key_hook))
+        put(out, WP1_KEY_WL_SLOT, WP1_STOCK_KEY_WL_PAIR, WP1_NEW_KEY_WL_PAIR)
+    elif applist_proc:
         put(
             out,
             WP1_APPLIST_VIEW_REC + 4,
