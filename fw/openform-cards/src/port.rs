@@ -1,18 +1,20 @@
 use crate::deck::{Deck, Event, DOWN, UP};
-use crate::packet::{self, KEY, OUT_ACTION, OUT_ALIVE, OUT_DECLARE, OUT_UNPAIRED};
-use crate::pad::Pad;
+use crate::packet::{self, KEY, OUT_ACTION, OUT_ALIVE, OUT_DECLARE, OUT_MEASURED, OUT_UNPAIRED};
+use crate::pair::{Pairing, Stage, TEXT};
+use crate::random::REPORT;
 use crate::profile::{Shape, APP_VERSION, WATCH};
 use crate::raster::Surface;
-use crate::seal::{Link, Trust, CODE, OVERHEAD, SEALED};
+use crate::seal::{Link, Trust, OVERHEAD, SALT, SEALED, TAG};
 use crate::MAILBOX;
 
 pub const IN_DECLARE: u8 = 0xE0;
 pub const IN_PAIR: u8 = 0xE1;
 pub const IN_UNPAIR: u8 = 0xE2;
+pub const IN_CONFIRM: u8 = 0xE3;
+pub const IN_MEASURE: u8 = 0xE4;
 pub const KEY_SHORT_UP: u32 = 0x0400_0001;
 const DOUBLE_MS: u32 = 450;
 const ERASE_MS: u32 = 5000;
-const PAD_MS: u32 = 180_000;
 const UPLINK: usize = 60;
 const BUZZ: u8 = 160;
 const TRIES: u8 = 5;
@@ -24,14 +26,13 @@ pub trait Host {
     fn buzz(&mut self, strength: u8);
     fn battery(&mut self) -> (u8, u8);
     fn firmware(&mut self) -> [u8; 4];
+    fn clock(&mut self) -> u32;
 }
 
 pub struct Port {
     pub deck: Deck,
     link: Link,
-    pad: Pad,
-    pad_ms: u32,
-    tries: u8,
+    pairing: Pairing,
     seq: u8,
     key: Option<Event>,
     key_ms: u32,
@@ -44,9 +45,7 @@ impl Port {
         let mut port = Port {
             deck: Deck::new(WATCH),
             link: Link::load(state),
-            pad: Pad::CLOSED,
-            pad_ms: 0,
-            tries: 0,
+            pairing: Pairing::CLOSED,
             seq: 0,
             key: None,
             key_ms: 0,
@@ -61,7 +60,7 @@ impl Port {
         self.deck.wipe();
         self.deck.welcome = self.link.trust != Trust::Paired;
         self.deck.profile.inputs = WATCH.inputs | if self.link.key_seen { KEY } else { 0 };
-        self.pad = Pad::CLOSED;
+        self.pairing = Pairing::CLOSED;
         self.key = None;
         self.hold = None;
     }
@@ -126,17 +125,10 @@ impl Port {
                 self.accept(host, plain)
             }
             (_, Trust::Paired) => false,
-            (Some(&IN_PAIR), _) => {
-                if self.pad.open && self.pad.count > 0 {
-                    return false;
-                }
-                let Some(pad) = Pad::start(bytes) else { return false };
-                self.pad = pad;
-                (self.pad_ms, self.tries) = (PAD_MS, 0);
-                true
-            }
+            (Some(&IN_PAIR), _) => bytes.len() == 1 && self.begin(Stage::Collect),
+            (Some(&IN_CONFIRM), _) => self.confirm(host, bytes),
             (_, Trust::Damaged) => false,
-            _ => !self.pad.open && self.accept(host, bytes),
+            _ => !self.pairing() && self.accept(host, bytes),
         }
     }
 
@@ -151,6 +143,7 @@ impl Port {
                 self.erase(host);
                 true
             }
+            [IN_MEASURE] => self.begin(Stage::Measure),
             _ => {
                 let status = self.deck.receive(bytes);
                 let up = self.send(host, &mut packet::ack_frame(0, bytes, status));
@@ -166,38 +159,69 @@ impl Port {
         self.trust_changed();
     }
 
-    fn try_code(&mut self, host: &mut dyn Host) {
-        let code: &[u8; CODE] = &self.pad.code;
+    pub fn pairing(&self) -> bool {
+        self.pairing.stage != Stage::Closed
+    }
+
+    pub fn code(&self) -> Option<[u8; TEXT]> {
+        self.pairing.text()
+    }
+
+    fn begin(&mut self, stage: Stage) -> bool {
+        if self.pairing() {
+            return false;
+        }
+        self.pairing = Pairing::open(stage);
+        true
+    }
+
+    fn confirm(&mut self, host: &mut dyn Host, bytes: &[u8]) -> bool {
+        let Some(secret) = self.pairing.secret() else { return false };
+        if bytes.len() != 1 + SALT + TAG {
+            return false;
+        }
+        let link = Link::pair(secret, &bytes[1..=SALT], &bytes[1 + SALT..]);
+        self.adopt(host, link)
+    }
+
+    fn adopt(&mut self, host: &mut dyn Host, link: Option<Link>) -> bool {
         let known = self.link.key_seen;
-        let paired = Link::pair(code, &self.pad.salt, &self.pad.proof).and_then(|mut link| {
+        let link = link.and_then(|mut link| {
             link.key_seen = known;
             link.reserve(&mut |state| host.save(state)).then_some(link)
         });
-        if let Some(link) = paired {
+        if let Some(link) = link {
             self.link = link;
             self.trust_changed();
             self.alive(host);
             self.declare(host);
-            return;
+            return true;
         }
         host.buzz(255);
-        self.tries += 1;
-        (self.pad.count, self.pad.code) = (0, [0; CODE]);
-        if self.tries == TRIES {
-            self.pad = Pad::CLOSED;
+        self.pairing.tries += 1;
+        if self.pairing.tries < TRIES {
+            return false;
         }
+        self.pairing = Pairing::CLOSED;
+        true
+    }
+
+    fn measured(&mut self, host: &mut dyn Host) -> bool {
+        if !self.pairing.measured() {
+            return false;
+        }
+        let mut frame = [0; 2 + REPORT];
+        frame[0] = OUT_MEASURED;
+        frame[2..].copy_from_slice(&self.pairing.pool.report());
+        self.send(host, &mut frame);
+        self.pairing = Pairing::CLOSED;
+        true
     }
 
     pub fn touch(&mut self, host: &mut dyn Host, state: u8, x: i32, y: i32) -> bool {
-        if self.pad.open {
-            if state != DOWN || !self.pad.press(x, y) {
-                return false;
-            }
-            self.pad_ms = PAD_MS;
-            if self.pad.count == CODE {
-                self.try_code(host);
-            }
-            return true;
+        if self.pairing() {
+            let redraw = self.pairing.touch(state != UP, state == DOWN, x, y, host.clock());
+            return self.measured(host) || redraw;
         }
         if state == DOWN && self.link.trust != Trust::Unpaired && !self.deck.live() {
             (self.hold, self.hold_ms) = (Some((x, y)), 0);
@@ -221,7 +245,7 @@ impl Port {
     }
 
     pub fn key(&mut self, host: &mut dyn Host, code: u32) -> bool {
-        if code != KEY_SHORT_UP || self.key.take().is_some() || self.pad.open {
+        if code != KEY_SHORT_UP || self.key.take().is_some() || self.pairing() {
             return false;
         }
         if !self.link.key_seen {
@@ -251,12 +275,9 @@ impl Port {
                 redraw |= self.act(host, event);
             }
         }
-        if self.pad.open {
-            self.pad_ms = self.pad_ms.saturating_sub(ms);
-            if self.pad_ms == 0 {
-                self.pad = Pad::CLOSED;
-                redraw = true;
-            }
+        if self.pairing() {
+            redraw |= self.pairing.tick(ms);
+            redraw |= self.measured(host);
         }
         if self.hold.is_some() && !self.deck.live() {
             self.hold_ms = self.hold_ms.saturating_add(ms);
@@ -270,6 +291,6 @@ impl Port {
     }
 
     pub fn render(&self, s: &mut Surface) {
-        if self.pad.open { self.pad.render(s) } else { self.deck.render(s) }
+        if self.pairing() { self.pairing.render(s) } else { self.deck.render(s) }
     }
 }

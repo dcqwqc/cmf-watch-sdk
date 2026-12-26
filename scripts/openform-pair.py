@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Pair this computer with the OpenForm app on a Watch Pro 1, or unpair it. Protocol: docs/openform-cards.md."""
+"""Pair this computer with the OpenForm app on a Watch Pro 1, unpair it, or measure its random numbers.
+Protocol: docs/openform-cards.md."""
 
 import argparse
 import asyncio
@@ -11,6 +12,8 @@ from wp2apps import blegatt, cli, wp1, wp1_link
 
 STATE = "~/.config/openform/watch-link.json"
 WAIT_SECONDS = 180
+PAIR_SECONDS = 600
+ANSWER_SECONDS = 10
 ALREADY_OPEN_SECONDS = 3
 
 
@@ -45,13 +48,32 @@ async def wait_for_app(client, link=None) -> None:
         await frame(client, wp1_link.ALIVE, link)
 
 
-async def pair(client, path: Path, show=print) -> None:
-    code = wp1_link.new_code()
-    link = wp1_link.HostLink(code, saver(path))
-    await wait_for_app(client)
+async def confirm(client, link, seconds: float = ANSWER_SECONDS) -> dict:
     await client.send_raw(link.pair_message())
-    show("Type on the watch: " + " ".join(code[i:i + 4] for i in range(0, len(code), 4)))
-    show(json.dumps(wp1_link.declaration(await frame(client, wp1_link.DECLARATION, link))))
+    return wp1_link.declaration(await frame(client, wp1_link.DECLARATION, link, seconds))
+
+
+async def pair(client, path: Path, scan, show=print) -> None:
+    await wait_for_app(client)
+    await client.send_raw(bytes([wp1_link.PAIR]))
+    show("Move a finger over the watch until it shows a code, then tap Scan watch on the phone.")
+    async with asyncio.timeout(PAIR_SECONDS):
+        while True:
+            try:
+                declared = await confirm(client, wp1_link.HostLink(await scan(), saver(path)))
+                break
+            except TimeoutError:
+                show("The watch did not take that code. Scan the code it shows now.")
+    show(json.dumps(declared))
+
+
+async def measure(client, path: Path, show=print) -> None:
+    link = wp1_link.HostLink.restore(path.read_bytes(), saver(path)) if path.exists() else None
+    await wait_for_app(client, link)
+    ask = bytes([wp1_link.MEASURE])
+    await client.send_raw(link.seal(ask) if link else ask)
+    show("Move a finger over the watch until the bar is full.")
+    show(json.dumps(wp1_link.measured(await frame(client, wp1_link.MEASURED, link))))
 
 
 async def unpair(client, path: Path, show=print) -> None:
@@ -65,17 +87,23 @@ async def unpair(client, path: Path, show=print) -> None:
 
 async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=("pair", "unpair"))
+    ap.add_argument("action", choices=("pair", "unpair", "measure"))
     ap.add_argument("--bridge", type=cli._host_port, metavar="HOST:PORT", help="reach the watch through the phone")
     ap.add_argument("--state", type=Path, default=Path(STATE), help=f"where the keys are kept (default: {STATE})")
     args = ap.parse_args()
+    if args.action == "pair" and not args.bridge:
+        ap.error("pairing by scanning needs the phone: --bridge HOST:PORT")
     transport = (blegatt.gatt_over_bridge(*args.bridge) if args.bridge
                  else blegatt.gatt_over_ble(cli._wp1_address(), name="CMF Watch Pro"))
     async with transport as gatt:
         client = wp1.Wp1BleClient(gatt)
         await client.attach()
         await client.authenticate(cli._wp1_key())
-        await {"pair": pair, "unpair": unpair}[args.action](client, args.state.expanduser())
+        path = args.state.expanduser()
+        if args.action == "pair":
+            await pair(client, path, gatt.scan_watch)
+        else:
+            await {"unpair": unpair, "measure": measure}[args.action](client, path)
 
 
 if __name__ == "__main__":

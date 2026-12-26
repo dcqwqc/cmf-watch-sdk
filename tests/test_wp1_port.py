@@ -20,27 +20,39 @@ from wp2apps import wp1_cards as cards, wp1_link as wl
 
 ROOT = Path(__file__).resolve().parents[1]
 CAPABILITY = ROOT.parents[1] / "platform/sdk/src/micro_surface/capability.rs"
-CODE = "23456789ACEHKPTX2345"
+SECRET = bytes(range(16))
+OTHER = bytes(range(16, 32))
 KEY_ZONE = fx.packet(fx.zone(action=7, gestures=8), surface_id=3, revision=9)
+START = bytes([wl.PAIR])
 
 
-def cell(symbol: str) -> tuple[int, int]:
-    i = wl.SYMBOLS.index(symbol)
-    return 37 + 84 * (i % 4) + 42, 136 + 72 * (i // 4) + 36
+def scribble(port: cards.Port, done=None, moves: int = 2000, seed: int = 1) -> int:
+    """A finger wandering over the screen until `done`; the number of samples it took."""
+    done, rng, x, y = done or (lambda: port.code()), random.Random(seed), 205, 250
+    port.touch(cards.DOWN, x, y)
+    for i in range(moves):
+        if done():
+            break
+        x, y = min(380, max(30, x + rng.randrange(-40, 41))), min(470, max(30, y + rng.randrange(-40, 41)))
+        port.touch(cards.MOVE, x, y)
+    port.touch(cards.UP, x, y)
+    return i
 
 
-def type_code(port: cards.Port, code: str) -> list[bytes]:
-    out = []
-    for symbol in code:
-        out += port.tap(*cell(symbol))
-    return out
+def secret_on_screen(port: cards.Port) -> bytes:
+    return bytes.fromhex(port.code().removeprefix("OFW1:"))
 
 
-def pair(port: cards.Port, code: str = CODE) -> tuple[wl.HostLink, list[bytes], list[bytes]]:
+def show_code(port: cards.Port) -> bytes:
+    port.message(START)
+    scribble(port)
+    return secret_on_screen(port)
+
+
+def pair(port: cards.Port) -> tuple[wl.HostLink, list[bytes], list[bytes]]:
     store = []
-    host = wl.HostLink(code, store.append)
-    assert port.message(host.pair_message()) == []
-    return host, type_code(port, code), store
+    host = wl.HostLink(show_code(port), store.append)
+    return host, port.message(host.pair_message()), store
 
 
 def opened(host: wl.HostLink, messages: list[bytes]) -> list[bytes]:
@@ -95,7 +107,9 @@ class Button(unittest.TestCase):
         self.assertFalse(self.port.key())
 
     def test_pairing_screen_is_left_with_one_press(self):
-        self.port.message(wl.HostLink(CODE, lambda _: None).pair_message())
+        self.port.message(START)
+        self.assertFalse(self.port.key())
+        show_code(self.port)
         self.assertFalse(self.port.key())
 
     def test_no_other_key_code_is_taken(self):
@@ -124,13 +138,14 @@ class Link(unittest.TestCase):
 
     def test_nothing_secret_leaves_in_the_clear(self):
         port = cards.Port()
-        host = wl.HostLink(CODE, lambda _: None)
-        air = [host.pair_message()]
-        port.message(air[0])
-        air += type_code(port, CODE) + [host.seal(fx.card("clock"))]
+        secret = show_code(port)
+        shown = port.code().encode()
+        host = wl.HostLink(secret, lambda _: None)
+        air = [START, host.pair_message()]
+        air += port.message(air[-1]) + [host.seal(fx.card("clock"))]
         air += port.message(air[-1])
         state = port.state()
-        for secret in (CODE.encode(), state[8:40], state[40:72], "Zahnärztin".encode()):
+        for secret in (secret, shown[5:], state[8:40], state[40:72], "Zahnärztin".encode()):
             self.assertFalse(any(secret in m for m in air))
 
     def test_unsealed_is_refused_once_paired(self):
@@ -138,8 +153,8 @@ class Link(unittest.TestCase):
         host, _, _ = pair(port)
         port.message(host.seal(fx.card("value")))
         before = port.pixels()
-        other = wl.HostLink("2" * 20, lambda _: None)
-        for data in (fx.card("lamp"), b"\xe0", b"\xe2", other.pair_message(), other.seal(fx.card("lamp")), b"", b"\xd0"):
+        other = wl.HostLink(OTHER, lambda _: None)
+        for data in (fx.card("lamp"), b"\xe0", START, b"\xe2", b"\xe4", other.pair_message(), other.seal(fx.card("lamp")), b"", b"\xd0"):
             self.assertEqual(port.message(data), [], data.hex())
         self.assertEqual(port.pixels(), before)
 
@@ -189,29 +204,66 @@ class Link(unittest.TestCase):
         port.sent()
         self.assertTrue(port.message(again.seal(fx.card("value"))))
 
-    def test_wrong_code_changes_nothing_and_five_close_the_screen(self):
+    def test_wrong_secret_changes_nothing_and_five_close_the_screen(self):
         port = cards.Port()
         blank = port.pixels()
-        port.message(wl.HostLink(CODE, lambda _: None).pair_message())
+        show_code(port)
         for _ in range(5):
-            self.assertNotEqual(port.pixels(), blank)
-            self.assertEqual(type_code(port, "3" * 20), [])
+            self.assertIsNotNone(port.code())
+            self.assertEqual(port.message(wl.HostLink(OTHER, lambda _: None).pair_message()), [])
             self.assertEqual(port.buzz(), 255)
-        self.assertEqual((port.pixels(), port.state()), (blank, b""))
+        self.assertEqual((port.code(), port.pixels(), port.state()), (None, blank, b""))
 
-    def test_delete_and_a_competing_pair_start(self):
+    def test_malformed_confirmations_are_ignored(self):
         port = cards.Port()
-        host = wl.HostLink(CODE, lambda _: None)
-        port.message(host.pair_message())
-        port.tap(*cell("X"))
-        port.message(wl.HostLink("4" * 20, lambda _: None).pair_message())
-        port.tap(205, 450)
-        self.assertEqual([f[0] for f in opened(host, type_code(port, CODE))], [wl.ALIVE, wl.DECLARATION])
+        host = wl.HostLink(show_code(port), lambda _: None)
+        good = host.pair_message()
+        for bad in (good[:1], good[:-1], good + b"0", START + bytes(32), bytes([wl.DECLARE]), fx.card("lamp")):
+            self.assertEqual(port.message(bad), [], bad.hex())
+        self.assertTrue(port.message(good))
 
-    def test_pairing_closes_by_itself(self):
+    def test_a_code_works_once(self):
+        port = cards.Port()
+        host, _, _ = pair(port)
+        self.assertIsNone(port.code())
+        confirm = host.pair_message()
+        port.message(host.seal(bytes([wl.UNPAIR])))
+        self.assertEqual(port.message(confirm), [], "reused without a code screen")
+        show_code(port)
+        self.assertNotEqual(secret_on_screen(port), SECRET)
+        scribble(port, done=lambda: False, moves=5, seed=9)
+        self.assertEqual(port.state(), b"")
+
+    def test_a_code_lasts_two_minutes_and_the_screen_five_codes(self):
         port = cards.Port()
         blank = port.pixels()
-        port.message(wl.HostLink(CODE, lambda _: None).pair_message())
+        old = show_code(port)
+        stale = wl.HostLink(old, lambda _: None).pair_message()
+        seen = {old}
+        port.tick(119_999)
+        self.assertEqual(secret_on_screen(port), old)
+        port.tick(1)
+        self.assertNotEqual(secret_on_screen(port), old)
+        self.assertEqual(port.message(stale), [])
+        self.assertEqual(port.state(), b"")
+        for _ in range(3):
+            seen.add(secret_on_screen(port))
+            port.tick(120_000)
+        seen.add(secret_on_screen(port))
+        self.assertEqual(len(seen), 5)
+        port.tick(120_000)
+        self.assertEqual((port.code(), port.pixels()), (None, blank))
+
+    def test_a_second_start_does_not_replace_the_code(self):
+        port = cards.Port()
+        secret = show_code(port)
+        self.assertEqual(port.message(START), [])
+        self.assertEqual(secret_on_screen(port), secret)
+
+    def test_an_abandoned_collection_closes(self):
+        port = cards.Port()
+        blank = port.pixels()
+        port.message(START)
         port.tick(179_999)
         self.assertNotEqual(port.pixels(), blank)
         port.tick(1)
@@ -304,6 +356,82 @@ class Link(unittest.TestCase):
                 self.assertIsNotNone(host.open(reply))
 
 
+class Randomness(unittest.TestCase):
+    def setUp(self):
+        self.port = cards.Port()
+        self.port.message(START)
+
+    def zigzag(self, moves: int) -> None:
+        self.port.touch(cards.DOWN, 100, 100)
+        for i in range(moves):
+            self.port.touch(cards.MOVE, 100 + 40 * (i % 2 == 0), 100)
+
+    def test_no_code_before_128_counted_bits(self):
+        self.zigzag(127)
+        self.assertIsNone(self.port.code())
+        self.port.touch(cards.MOVE, 100, 100)
+        self.assertIsNotNone(self.port.code())
+
+    def test_a_resting_finger_and_an_even_line_count_nothing(self):
+        self.port.touch(cards.DOWN, 20, 20)
+        for _ in range(1000):
+            self.port.touch(cards.MOVE, 21, 20)
+        for i in range(2, 60):
+            self.port.touch(cards.MOVE, 21 + 6 * i, 20 + 6 * i)
+        self.assertIsNone(self.port.code())
+        scribble(self.port, moves=100)
+        self.assertIsNone(self.port.code())
+
+    def test_taps_count_nothing(self):
+        for i in range(400):
+            self.port.tap(40 + i % 300, 40 + i * 7 % 400)
+        self.assertIsNone(self.port.code())
+
+    def test_the_same_finger_path_with_another_clock_gives_another_code(self):
+        first = show_code(cards.Port())
+        port = cards.Port()
+        port.tap(1, 1)
+        port.message(START)
+        port.tap(1, 1)
+        scribble(port)
+        self.assertNotEqual(secret_on_screen(port), first)
+
+
+class Measuring(unittest.TestCase):
+    def measure(self, port: cards.Port, walk) -> list[bytes]:
+        self.assertEqual(port.message(bytes([wl.MEASURE])), [])
+        walk(port)
+        return port.sent()
+
+    def test_only_statistics_leave_and_no_code_is_made(self):
+        port, sent = cards.Port(), []
+
+        def walk(port):
+            scribble(port, done=lambda: sent.extend(port.sent()) or sent)
+
+        self.measure(port, walk)
+        self.assertEqual([f[0] for f in sent], [wl.MEASURED])
+        said = wl.measured(sent[0])
+        self.assertEqual(len(sent[0]), 18)
+        self.assertGreaterEqual(said["counted_bits"], 512)
+        self.assertGreater(said["movement_change"]["values"], 20)
+        self.assertGreater(said["movement_change"]["bits_per_move_at_most"], 2)
+        self.assertEqual((port.code(), port.state()), (None, b""))
+
+    def test_a_straight_line_is_reported_as_worthless(self):
+        port = cards.Port()
+
+        def walk(port):
+            for i in range(4200):
+                port.touch(cards.DOWN if i % 40 == 0 else cards.MOVE, 20 + 8 * (i % 40), 200)
+                if i % 100 == 0:
+                    port.lib.ofp_tick(port.sim, 0)
+
+        said = wl.measured(self.measure(port, walk)[0])
+        self.assertEqual((said["samples"], said["movement_change"]["values"]), (4096, 2))
+        self.assertLess(said["counted_bits"], 110)
+
+
 class OwnScreens(unittest.TestCase):
     def check(self, port: cards.Port, name: str):
         picture, path = port.picture(), ROOT / f"tests/fixtures/cards/{name}.png"
@@ -312,19 +440,21 @@ class OwnScreens(unittest.TestCase):
         golden = Image.open(path).convert("RGBA")
         self.assertIsNone(ImageChops.difference(picture, golden).getbbox(alpha_only=False), name)
 
-    def test_the_connection_sentence_and_the_code_screen(self):
+    def test_the_connection_sentence_the_collecting_and_the_code_screen(self):
         port = cards.Port()
         self.check(port, "unpaired")
-        port.message(wl.HostLink(CODE, lambda _: None).pair_message())
-        type_code(port, CODE[:6])
-        self.check(port, "pairing")
+        port.message(START)
+        scribble(port, done=lambda: False, moves=60)
+        self.check(port, "collect")
+        scribble(port, seed=2)
+        self.check(port, "code")
 
 
 class Phone:
-    """The BLE client the pairing script uses, wired to the app, with the owner typing the code."""
+    """The BLE client the pairing script uses, wired to the app, with the owner's finger and phone camera."""
 
-    def __init__(self, port: cards.Port):
-        self.port, self.events, self.opened = port, asyncio.Queue(), 0
+    def __init__(self, port: cards.Port, wrong_scans: int = 0):
+        self.port, self.events, self.opened, self.wrong_scans = port, asyncio.Queue(), 0, wrong_scans
 
     def hear(self, messages: list[bytes]):
         for message in messages:
@@ -336,8 +466,13 @@ class Phone:
 
     async def send_raw(self, data: bytes):
         self.hear(self.port.message(data))
-        if data[0] == wl.PAIR:
-            self.hear(type_code(self.port, CODE))
+
+    async def scan(self) -> bytes:
+        if self.wrong_scans:
+            self.wrong_scans -= 1
+            return OTHER
+        scribble(self.port)
+        return secret_on_screen(self.port)
 
 
 class PairingScript(unittest.TestCase):
@@ -345,21 +480,22 @@ class PairingScript(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("openform_pair", ROOT / "scripts/openform-pair.py")
         self.script = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.script)
-        self.script.ALREADY_OPEN_SECONDS = 0.01
+        self.script.ALREADY_OPEN_SECONDS = self.script.ANSWER_SECONDS = 0.01
 
     def test_pair_then_unpair_leaves_no_key_behind(self):
         port, said = cards.Port(), []
-        phone = Phone(port)
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(wl, "new_code", lambda: CODE):
+        phone = Phone(port, wrong_scans=1)
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "link.json"
-            asyncio.run(self.script.pair(phone, path, said.append))
+            asyncio.run(self.script.pair(phone, path, phone.scan, said.append))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(json.loads(said[-1])["app_version"], 2)
+            self.assertIn("did not take", said[1])
+            self.assertEqual(json.loads(said[-1])["app_version"], 3)
             self.assertEqual(len(port.state()), 84)
             with self.assertRaises(SystemExit):
                 port.alive()
                 phone = Phone(port)
-                asyncio.run(self.script.pair(phone, path, said.append))
+                asyncio.run(self.script.pair(phone, path, phone.scan, said.append))
             phone = Phone(port)
             asyncio.run(self.script.unpair(phone, path, said.append))
             self.assertEqual((port.state(), path.exists(), phone.opened), (b"", False, 1))
@@ -375,7 +511,7 @@ class Declaration(unittest.TestCase):
         want = rounded["capabilities"] | {"max_payload_bytes": 219, "sensors": [], "scalable_text": False}
         self.assertEqual(said["profile"], {"capabilities": want, "safe_area": rounded["safe_area"]})
         self.assertEqual({k: v for k, v in said.items() if k != "profile"},
-                         {"battery_percent": 73, "charging": True, "app_version": 2, "firmware": "11.0.0.57"})
+                         {"battery_percent": 73, "charging": True, "app_version": 3, "firmware": "11.0.0.57"})
 
     def test_the_declared_payload_is_the_real_limit(self):
         port = cards.Port()

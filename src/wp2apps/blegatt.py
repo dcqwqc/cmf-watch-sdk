@@ -16,8 +16,8 @@ BRIDGE_KEY_FILE = "~/.config/openform/watchbridge.pem"
 BRIDGE_LABEL = b"openform-watch-bridge-v1"
 BRIDGE_TIMEOUT = 60.0
 CHALLENGE, AUTH, READY, BUSY = 0x01, 0x02, 0x03, 0x04
-CONNECT, SUBSCRIBE, WRITE = 0x10, 0x11, 0x12
-RESULT, NOTIFY, LOST = 0x20, 0x21, 0x22
+CONNECT, SUBSCRIBE, WRITE, SCAN = 0x10, 0x11, 0x12, 0x13
+RESULT, NOTIFY, LOST, SCANNED = 0x20, 0x21, 0x22, 0x23
 
 
 def looks_like_cmf(name: str | None) -> bool:
@@ -87,6 +87,7 @@ class BridgeGatt:
         self.callbacks = {}
         self.lock = asyncio.Lock()
         self.results = asyncio.Queue()
+        self.scans = asyncio.Queue()
         self.failure = None
         self.pump = asyncio.create_task(self._pump())
 
@@ -100,6 +101,8 @@ class BridgeGatt:
                     callback = self.callbacks.get(str(UUID(bytes=body[:16])))
                     if callback:
                         callback(body[16:])
+                elif kind == SCANNED and len(body) == 16:
+                    self.scans.put_nowait(body)
                 elif kind == LOST:
                     raise BridgeError("the phone lost its link to the watch")
                 else:
@@ -107,6 +110,15 @@ class BridgeGatt:
         except BridgeError as error:
             self.failure = error
             self.results.put_nowait(None)
+            self.scans.put_nowait(None)
+
+    async def scan_watch(self) -> bytes:
+        """The secret in the watch's code, once the person has scanned it with the phone."""
+        await self.request(SCAN)
+        secret = await self.scans.get()
+        if secret is None:
+            raise self.failure
+        return secret
 
     async def request(self, kind: int, body: bytes = b"") -> bytes:
         async with self.lock:

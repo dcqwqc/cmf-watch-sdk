@@ -7,7 +7,7 @@ pub mod deck;
 pub mod draw;
 pub mod font;
 pub mod packet;
-pub mod pad;
+pub mod pair;
 pub mod port;
 pub mod profile;
 pub mod random;

@@ -1,6 +1,6 @@
 use crate::raster::Area;
 
-pub const APP_VERSION: u16 = 2;
+pub const APP_VERSION: u16 = 3;
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum Shape {

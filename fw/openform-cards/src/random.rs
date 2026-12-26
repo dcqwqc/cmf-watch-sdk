@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 pub const NEEDED: u16 = 128;
 pub const MEASURED: u16 = 512;
 pub const MEASURED_SAMPLES: u16 = 4096;
-pub const REPORT: usize = 18;
+pub const REPORT: usize = 16;
 const MOVED: i32 = 4;
 const CHANGED: i32 = 2;
 const BUCKETS: usize = 64;
@@ -70,6 +70,12 @@ impl Pool {
             self.bits = self.bits.saturating_add(1);
         }
         (self.last, self.step) = ((x, y), step);
+    }
+
+    pub fn tick(&mut self, ms: u32) {
+        if self.down {
+            self.ms = self.ms.saturating_add(ms);
+        }
     }
 
     pub fn take(&mut self, label: &[u8]) -> [u8; 32] {

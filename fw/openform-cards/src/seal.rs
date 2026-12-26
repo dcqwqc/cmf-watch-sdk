@@ -7,7 +7,6 @@ pub const SEALED: u8 = 0xD0;
 pub const TAG: usize = 16;
 pub const HEAD: usize = 5;
 pub const OVERHEAD: usize = HEAD + TAG;
-pub const CODE: usize = 20;
 pub const SALT: usize = 16;
 pub const STATE: usize = 84;
 const RX_STEP: u32 = 256;
@@ -113,9 +112,9 @@ impl Link {
         ok
     }
 
-    pub fn pair(code: &[u8; CODE], salt: &[u8], proof: &[u8]) -> Option<Link> {
+    pub fn pair(secret: &[u8], salt: &[u8], proof: &[u8]) -> Option<Link> {
         let mut link = Link::new();
-        let kdf = Hkdf::<Sha256>::new(Some(salt), code);
+        let kdf = Hkdf::<Sha256>::new(Some(salt), secret);
         kdf.expand(INFO_DOWN, &mut link.down).ok()?;
         kdf.expand(INFO_UP, &mut link.up).ok()?;
         let tag = Tag::try_from(proof).ok()?;

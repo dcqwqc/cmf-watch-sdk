@@ -237,6 +237,7 @@ struct Desk {
     save_ok: bool,
     saves: u32,
     buzz: u8,
+    clock: u32,
 }
 
 impl Host for Desk {
@@ -271,6 +272,11 @@ impl Host for Desk {
     fn firmware(&mut self) -> [u8; 4] {
         [11, 0, 0, 57]
     }
+
+    fn clock(&mut self) -> u32 {
+        self.clock = self.clock.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.clock
+    }
 }
 
 pub struct Sim {
@@ -282,7 +288,7 @@ pub struct Sim {
 pub unsafe extern "C" fn ofp_new(state: *const u8, len: usize) -> *mut Sim {
     let state = unsafe { bytes(state, len) }.to_vec();
     let port = Port::new(&state);
-    let desk = Desk { sent: VecDeque::new(), state, up: true, save_ok: true, saves: 0, buzz: 0 };
+    let desk = Desk { sent: VecDeque::new(), state, up: true, save_ok: true, saves: 0, buzz: 0, clock: 0 };
     Box::into_raw(Box::new(Sim { port, desk }))
 }
 
@@ -335,6 +341,11 @@ pub unsafe extern "C" fn ofp_sent(sim: *mut Sim, out: *mut u8) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ofp_state(sim: *mut Sim, out: *mut u8) -> usize {
     give(unsafe { &(*sim).desk.state }, out, 256)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ofp_code(sim: *mut Sim, out: *mut u8) -> usize {
+    unsafe { (*sim).port.code() }.map_or(0, |text| give(&text, out, text.len()))
 }
 
 #[unsafe(no_mangle)]

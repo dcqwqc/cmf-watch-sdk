@@ -49,7 +49,7 @@ def library() -> ctypes.CDLL:
         ("ofp_new", ptr, [text, size]), ("ofp_free", None, [ptr]), ("ofp_set", None, [ptr, u8, u8]),
         ("ofp_message", u8, [ptr, text, size]), ("ofp_touch", u8, [ptr, u8, i32, i32]), ("ofp_key", u8, [ptr, u32]),
         ("ofp_tick", u8, [ptr, u32]), ("ofp_alive", u8, [ptr]), ("ofp_sent", size, [ptr, text]),
-        ("ofp_state", size, [ptr, text]), ("ofp_saves", u32, [ptr]), ("ofp_buzz", u8, [ptr]),
+        ("ofp_state", size, [ptr, text]), ("ofp_code", size, [ptr, text]), ("ofp_saves", u32, [ptr]), ("ofp_buzz", u8, [ptr]),
         ("ofp_render", None, [ptr, ptr]),
     ):
         function = getattr(lib, name)
@@ -149,6 +149,12 @@ class Port:
         buffer = ctypes.create_string_buffer(256)
         n = self.lib.ofp_state(self.sim, buffer)
         return buffer.raw[:n]
+
+    def code(self) -> str | None:
+        """What the code screen says now."""
+        buffer = ctypes.create_string_buffer(64)
+        n = self.lib.ofp_code(self.sim, buffer)
+        return buffer.raw[:n].decode() or None
 
     def saves(self) -> int:
         return self.lib.ofp_saves(self.sim)

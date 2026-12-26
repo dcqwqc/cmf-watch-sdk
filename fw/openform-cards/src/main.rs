@@ -10,13 +10,15 @@ use core::mem::size_of;
 use core::panic::PanicInfo;
 use core::ptr::null_mut;
 use openform_cards::port::{Host, Port};
-use openform_cards::raster::Surface;
+use openform_cards::raster::{Area, Surface};
 use openform_cards::seal::STATE;
 use openform_cards::{tokens, HEIGHT, MAILBOX, WIDTH};
 
 const TICK_MS: u32 = 100;
 const POLL_TICKS: u8 = 3;
 const PROBE_TICKS: u8 = 20;
+const DWT_CYCCNT: *const u32 = 0xE000_1004 as *const u32;
+const SYST_CVR: *const u32 = 0xE000_E018 as *const u32;
 
 struct App {
     api: &'static Wp1Api,
@@ -58,6 +60,10 @@ impl Host for Watch {
 
     fn firmware(&mut self) -> [u8; 4] {
         if self.0.abi_minor >= 5 { self.0.firmware } else { [0; 4] }
+    }
+
+    fn clock(&mut self) -> u32 {
+        unsafe { core::ptr::read_volatile(DWT_CYCCNT) ^ core::ptr::read_volatile(SYST_CVR) }
     }
 }
 
@@ -155,6 +161,7 @@ fn close(api: &Wp1Api, raw: *mut App) {
     if !s.timer.is_null() {
         (api.timer_del)(s.timer);
     }
+    s.page.fill(Area::new(0, 0, WIDTH, HEIGHT), 0);
     (api.canvas_destroy)(s.canvas);
     unsafe { core::ptr::write_bytes(raw as *mut u8, 0, size_of::<App>()) };
     (api.free)(raw as *mut u8);

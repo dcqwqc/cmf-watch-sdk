@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+import math
 import secrets
 import struct
 
@@ -11,17 +12,13 @@ from Crypto.Cipher import ChaCha20_Poly1305
 from Crypto.Hash import SHA256
 from Crypto.Protocol.KDF import HKDF
 
-SEALED, DECLARE, PAIR, UNPAIR = 0xD0, 0xE0, 0xE1, 0xE2
-ACTION, ACK, ALIVE, DECLARATION, UNPAIRED = 0xC1, 0xC2, 0xC3, 0xC4, 0xC5
-SYMBOLS = "23456789ACEHKPTX"
-CODE = 20
+SEALED, DECLARE, PAIR, UNPAIR, CONFIRM, MEASURE = 0xD0, 0xE0, 0xE1, 0xE2, 0xE3, 0xE4
+ACTION, ACK, ALIVE, DECLARATION, UNPAIRED, MEASURED = 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6
+SECRET = 16
 GESTURES = ("tap", "drag", "long_press", "key", "crown")
 _PAIR = b"openform micro-surface pair 1"
 _DECLARATION = struct.Struct("<BBBHHHBHBBBBHBBBBBBBBH4B")
-
-
-def new_code() -> str:
-    return "".join(secrets.choice(SYMBOLS) for _ in range(CODE))
+_MEASURED = struct.Struct("<HHHIHBHB")
 
 
 def _nonce(counter: int) -> bytes:
@@ -37,12 +34,12 @@ def _crypt(key: bytes, counter: int, aad: bytes) -> ChaCha20_Poly1305.ChaCha20Po
 class HostLink:
     """One paired watch. `save` gets the new state before a counter is used; it holds the keys, so store it privately."""
 
-    def __init__(self, code: str, save: Callable[[bytes], None], *, salt: bytes | None = None):
-        if len(code) != CODE or set(code) - set(SYMBOLS):
-            raise ValueError("not a pairing code")
+    def __init__(self, secret: bytes, save: Callable[[bytes], None], *, salt: bytes | None = None):
+        if len(secret) != SECRET:
+            raise ValueError("not a pairing secret")
         self._salt = salt or secrets.token_bytes(16)
         self._down, self._up = (
-            HKDF(code.encode(), 32, self._salt, SHA256, context=f"openform micro-surface link 1 {way}".encode())
+            HKDF(secret, 32, self._salt, SHA256, context=f"openform micro-surface link 1 {way}".encode())
             for way in ("down", "up"))
         self._tx, self._rx, self._save = 1, 1, save
 
@@ -63,7 +60,7 @@ class HostLink:
 
     def pair_message(self) -> bytes:
         proof = _crypt(self._down, 0, _PAIR).encrypt_and_digest(b"")[1]
-        return bytes([PAIR]) + self._salt + proof
+        return bytes([CONFIRM]) + self._salt + proof
 
     def seal(self, plain: bytes) -> bytes:
         counter = self._tx
@@ -89,6 +86,17 @@ class HostLink:
             self._tx = max(self._tx, struct.unpack_from("<I", plain, 3)[0])
         self._store()
         return plain
+
+
+def measured(frame: bytes) -> dict:
+    """A 0xC6 frame: statistics of the finger movement the watch collects random numbers from."""
+    if len(frame) != 2 + _MEASURED.size or frame[0] != MEASURED:
+        raise ValueError("not a measurement")
+    samples, moves, counted, ms, turn_top, turn_used, tick_top, tick_used = _MEASURED.unpack(frame[2:])
+    bits = lambda top, total: round(-math.log2(top / total), 2) if top and total else 0.0
+    return {"samples": samples, "moves": moves, "counted_bits": counted, "milliseconds_touching": ms,
+            "movement_change": {"values": turn_used, "bits_per_move_at_most": bits(turn_top, moves)},
+            "clock_step": {"values": tick_used, "bits_per_sample_at_most": bits(tick_top, samples)}}
 
 
 def declaration(frame: bytes) -> dict:

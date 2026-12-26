@@ -314,6 +314,7 @@ pub const OUT_ACK: u8 = 0xC2;
 pub const OUT_ALIVE: u8 = 0xC3;
 pub const OUT_DECLARE: u8 = 0xC4;
 pub const OUT_UNPAIRED: u8 = 0xC5;
+pub const OUT_MEASURED: u8 = 0xC6;
 
 pub fn ack_frame(seq: u8, packet: &[u8], status: Result<(), Reject>) -> [u8; 6] {
     let (id, lo, hi) = if packet.len() >= HEADER { (packet[2], packet[4], packet[5]) } else { (0, 0, 0) };
