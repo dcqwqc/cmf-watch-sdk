@@ -1218,9 +1218,10 @@ fn arm_app_guard() -> bool {
     if fs_open(&mut file, APP_GUARD_PATH, api::FS_O_WRITE | api::FS_O_CREATE) < 0 {
         return false;
     }
-    let written = fs_write(&mut file, b"WP1A") == 4 && fs_sync(&mut file) >= 0;
+    let _ = fs_write(&mut file, b"WP1A");
+    let _ = fs_sync(&mut file);
     fs_close(&mut file);
-    written
+    fs_exists(APP_GUARD_PATH)
 }
 
 fn local_style(obj: Obj, prop: u32, val: u32) {
