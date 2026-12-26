@@ -1,24 +1,30 @@
-//! Authentic Tetris (10x20 Guideline matrix) — 7-bag randomizer, SRS wall kicks, lock delay,
-//! ghost piece, Hold box, Next preview, Soft Drop (speed down), Hard Drop, Level Skip (L1..L15),
-//! incremental dirty-rect rendering, and 100% rounded-corner safe layout.
+//! Watch-First Monochrome Tetris (10x20 Guideline matrix) — BIG playfield, minimal metrics,
+//! gesture-first controls + ergonomic right-thumb buttons.
+//!
+//! Layout on 410x502 rounded AMOLED:
+//! - Huge 200x400 board (`20 px` crisp blocks) at `x=56..256, y=50..450` (100% corner-safe!).
+//! - Clean 116 px right rail (`x=270..386`): NEXT, tappable HOLD, quiet score + `L1+` level skip,
+//!   and ergonomic right-thumb `DOWN` (hold soft drop) & `DROP` (hard drop) pills.
+//! - Gesture-first across the board: chained L/R drag, drag down = soft drop, fast down flick =
+//!   hard drop, swipe up = Hold, tap = Rotate CW with full SRS wall + floor kicks & 450 ms lock delay.
 
 use crate::input::{Dir, Gesture, SwipeTracker};
 use crate::math::Rng;
 use crate::raster::{Area, Surface};
-use crate::safe::{draw_bottom_pills, draw_overlay, hit_bottom_pills, BOT_Y0};
+use crate::safe::draw_overlay;
 use crate::skin::{Skin, SKIN_MONOCHROME};
 use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const COLS: i32 = 10;
 const ROWS: i32 = 20;
-const CELL: i32 = 17; // 170x340 board at (46, 76) -> x=46..216, y=76..416 (100% corner-safe)
-const BX: i32 = 46;
-const BY: i32 = 76;
-const SIDE_X: i32 = 232; // x=232..370 sidebar (138 px wide, y=76..416)
-const SIDE_W: i32 = 138;
-const LOCK_DELAY_MS: u16 = 400;
+const CELL: i32 = 20; // 200x400 big crisp board!
+const BX: i32 = 54;   // x=54..254 (clear of rounded corners at y=50..450)
+const BY: i32 = 50;
+const RAIL_X: i32 = 268; // x=268..380 (112 px clean right rail inside bezel curves)
+const RAIL_W: i32 = 112;
+const LOCK_DELAY_MS: u16 = 450;
 
-// 7 standard Tetrominoes around pivot: I, O, T, S, Z, J, L
+// 7 Guideline Tetrominoes around pivot: I, O, T, S, Z, J, L
 const PIECES: [[(i8, i8); 4]; 7] = [
     [(-1, 0), (0, 0), (1, 0), (2, 0)],   // I
     [(0, 0), (1, 0), (0, 1), (1, 1)],    // O
@@ -29,9 +35,9 @@ const PIECES: [[(i8, i8); 4]; 7] = [
     [(1, -1), (-1, 0), (0, 0), (1, 0)],  // L
 ];
 
-// Gravity interval (ms per row) for levels 1..=15
+// Fair asymptotic gravity (ms/row) for levels 1..=15: tough at L15, always playable with 450ms lock delay
 const GRAVITY_MS: [u16; 15] = [
-    720, 620, 520, 440, 360, 290, 230, 185, 150, 120, 98, 82, 70, 60, 52,
+    720, 620, 520, 440, 360, 290, 235, 195, 165, 140, 122, 108, 96, 88, 80,
 ];
 
 pub struct Tetris {
@@ -49,7 +55,9 @@ pub struct Tetris {
     bag_pos: usize,
     accum_ms: u16,
     lock_ms: u16,
+    lock_resets: u8,
     soft_drop: bool,
+    down_steps_in_drag: u8,
     level: u8,
     score: u32,
     best: u32,
@@ -57,7 +65,7 @@ pub struct Tetris {
     alive: bool,
     full_dirty: bool,
     board_dirty: bool,
-    side_dirty: bool,
+    rail_dirty: bool,
     swipe: SwipeTracker,
     rng: Rng,
 }
@@ -81,7 +89,9 @@ impl Tetris {
             bag_pos: 7,
             accum_ms: 0,
             lock_ms: 0,
+            lock_resets: 0,
             soft_drop: false,
+            down_steps_in_drag: 0,
             level: 1,
             score: 0,
             best: 0,
@@ -89,8 +99,8 @@ impl Tetris {
             alive: true,
             full_dirty: true,
             board_dirty: true,
-            side_dirty: true,
-            swipe: SwipeTracker::new(22, true),
+            rail_dirty: true,
+            swipe: SwipeTracker::new(20, true),
             rng: Rng::new(0x7E72_1500),
         }
     }
@@ -111,7 +121,9 @@ impl Tetris {
         self.hold_used = false;
         self.accum_ms = 0;
         self.lock_ms = 0;
+        self.lock_resets = 0;
         self.soft_drop = false;
+        self.down_steps_in_drag = 0;
         self.alive = true;
         self.bag_pos = 7;
         self.swipe.reset();
@@ -119,7 +131,7 @@ impl Tetris {
         self.spawn_piece();
         self.full_dirty = true;
         self.board_dirty = true;
-        self.side_dirty = true;
+        self.rail_dirty = true;
     }
 
     fn pull_bag(&mut self) -> usize {
@@ -174,12 +186,13 @@ impl Tetris {
         self.py = 1;
         self.accum_ms = 0;
         self.lock_ms = 0;
+        self.lock_resets = 0;
         if !self.fits(self.kind, self.rot, self.px, self.py) {
             self.alive = false;
             self.full_dirty = true;
         }
         self.board_dirty = true;
-        self.side_dirty = true;
+        self.rail_dirty = true;
     }
 
     fn spawn_piece(&mut self) {
@@ -207,20 +220,40 @@ impl Tetris {
         HapticCue::Tap
     }
 
+    fn reset_lock_if_allowed(&mut self) {
+        if self.lock_resets < 12 {
+            self.lock_ms = 0;
+            self.lock_resets += 1;
+        }
+    }
+
     fn try_rotate(&mut self) -> bool {
         let nrot = (self.rot + 1) & 3;
-        // Standard SRS-like kicks including upward floor kick
         for (kx, ky) in [(0, 0), (-1, 0), (1, 0), (-2, 0), (2, 0), (0, -1), (-1, -1), (1, -1)] {
             if self.fits(self.kind, nrot, self.px + kx, self.py + ky) {
                 self.rot = nrot;
                 self.px += kx;
                 self.py += ky;
-                self.lock_ms = 0;
+                self.reset_lock_if_allowed();
                 self.board_dirty = true;
                 return true;
             }
         }
         false
+    }
+
+    fn hard_drop(&mut self, save: &mut SaveState) -> HapticCue {
+        let mut dropped = 0u32;
+        while self.fits(self.kind, self.rot, self.px, self.py + 1) {
+            self.py += 1;
+            dropped += 1;
+        }
+        self.score += dropped * 2;
+        if self.score > self.best {
+            self.best = self.score;
+            save.best_blocks = self.best;
+        }
+        self.lock_piece(save)
     }
 
     fn lock_piece(&mut self, save: &mut SaveState) -> HapticCue {
@@ -284,66 +317,61 @@ impl Tetris {
 
         let tx = input.touch_x as i32;
         let ty = input.touch_y as i32;
+        let in_rail = tx >= RAIL_X - 8;
 
-        // Bottom corner-safe pills: SOFT (hold to speed down!) | DROP (hard drop)
-        let on_soft_pill = input.touch_down && hit_bottom_pills(tx, ty) == Some(0);
-        if on_soft_pill != self.soft_drop {
-            self.soft_drop = on_soft_pill;
-            self.side_dirty = true;
+        // Right-rail SOFT button (hold anywhere in y=306..362 on right rail to speed down)
+        let on_soft = input.touch_down && in_rail && ty >= 306 && ty <= 362;
+        if on_soft != self.soft_drop {
+            self.soft_drop = on_soft;
+            self.rail_dirty = true;
         }
 
         if input.touch_just_pressed {
-            if let Some(btn) = hit_bottom_pills(tx, ty) {
+            self.down_steps_in_drag = 0;
+            if in_rail {
                 self.swipe.reset();
-                if btn == 1 {
-                    let mut dropped = 0u32;
-                    while self.fits(self.kind, self.rot, self.px, self.py + 1) {
-                        self.py += 1;
-                        dropped += 1;
-                    }
-                    self.score += dropped * 2;
-                    if self.score > self.best {
-                        self.best = self.score;
-                        save.best_blocks = self.best;
-                    }
-                    return self.lock_piece(save);
-                }
-                return HapticCue::Tap;
-            }
-            // Sidebar taps: HOLD box (y 76..146) or LVL+ skip button (y 360..420)
-            if tx >= SIDE_X - 6 && tx <= SIDE_X + SIDE_W + 10 {
-                if ty >= 72 && ty <= 148 {
-                    self.swipe.reset();
+                if ty >= 134 && ty <= 200 {
                     return self.do_hold();
-                }
-                if ty >= 358 && ty <= 424 {
-                    self.swipe.reset();
+                } else if ty >= 252 && ty <= 298 {
                     self.level = if self.level >= 15 { 1 } else { self.level + 1 };
-                    self.side_dirty = true;
+                    self.rail_dirty = true;
+                    return HapticCue::Tap;
+                } else if ty >= 368 && ty <= 434 {
+                    return self.hard_drop(save);
+                } else if on_soft {
                     return HapticCue::Tap;
                 }
             }
         }
 
-        // Playfield gestures (chained low-latency swipes + tap to rotate)
-        if !on_soft_pill && ty < BOT_Y0 - 6 {
+        // Gesture-first playfield controls (left 260 px)
+        if !in_rail && !on_soft {
             match self.swipe.update(input) {
                 Gesture::Swipe(Dir::Left) => {
+                    self.down_steps_in_drag = 0;
                     if self.fits(self.kind, self.rot, self.px - 1, self.py) {
                         self.px -= 1;
-                        self.lock_ms = 0;
+                        self.reset_lock_if_allowed();
                         self.board_dirty = true;
                     }
                 }
                 Gesture::Swipe(Dir::Right) => {
+                    self.down_steps_in_drag = 0;
                     if self.fits(self.kind, self.rot, self.px + 1, self.py) {
                         self.px += 1;
-                        self.lock_ms = 0;
+                        self.reset_lock_if_allowed();
                         self.board_dirty = true;
                     }
                 }
                 Gesture::Swipe(Dir::Down) => {
-                    // Rapid soft-drop step on downward drag/swipe (+1 pt per step)
+                    self.down_steps_in_drag = self.down_steps_in_drag.saturating_add(1);
+                    // Crisp rapid flick down (>= 3 chained steps in < 180 ms) -> instant hard drop!
+                    if self.down_steps_in_drag >= 3 && self.swipe.hold_ms() <= 180 {
+                        self.swipe.reset();
+                        self.down_steps_in_drag = 0;
+                        return self.hard_drop(save);
+                    }
+                    // Otherwise smooth soft-drop step (+1 pt)
                     if self.fits(self.kind, self.rot, self.px, self.py + 1) {
                         self.py += 1;
                         self.score += 1;
@@ -353,26 +381,25 @@ impl Tetris {
                         }
                         self.accum_ms = 0;
                         self.board_dirty = true;
-                        self.side_dirty = true;
+                        self.rail_dirty = true;
                     }
                 }
                 Gesture::Swipe(Dir::Up) => {
+                    self.swipe.reset();
                     return self.do_hold();
                 }
-                Gesture::Tap(tap_x, tap_y) => {
-                    if tap_x < SIDE_X - 6 && tap_y >= BY - 16 && tap_y < BOT_Y0 - 6 {
-                        if self.try_rotate() {
-                            return HapticCue::Tap;
-                        }
+                Gesture::Tap(_, _) => {
+                    if self.try_rotate() {
+                        return HapticCue::Tap;
                     }
                 }
                 Gesture::None => {}
             }
         }
 
-        // Gravity & Lock Delay
+        // Gravity & Guideline Lock Delay
         let base_ms = GRAVITY_MS[(self.level.saturating_sub(1) as usize).min(14)];
-        let step_ms = if self.soft_drop { 42 } else { base_ms };
+        let step_ms = if self.soft_drop { 38 } else { base_ms };
         let on_ground = !self.fits(self.kind, self.rot, self.px, self.py + 1);
 
         if on_ground {
@@ -392,7 +419,7 @@ impl Tetris {
                         self.best = self.score;
                         save.best_blocks = self.best;
                     }
-                    self.side_dirty = true;
+                    self.rail_dirty = true;
                 }
                 self.board_dirty = true;
             }
@@ -410,42 +437,47 @@ impl Tetris {
         }
     }
 
-    fn draw_sidebar(&self, surf: &mut Surface, skin: &Skin) {
-        let sx = SIDE_X;
-        let sw = SIDE_W;
-        surf.fill(Area::new(sx, BY, sx + sw, BY + ROWS * CELL), skin.bg);
+    fn draw_rail(&self, surf: &mut Surface, skin: &Skin) {
+        let rx = RAIL_X;
+        let rw = RAIL_W;
+        let rcx = rx + rw / 2;
+        surf.fill(Area::new(rx, 66, rx + rw, 434), skin.bg);
 
-        // HOLD box
-        surf.card(Area::new(sx, BY, sx + sw, BY + 64), 12, skin.surface);
-        surf.text_centered(sx + sw / 2, BY + 8, 1, skin.muted, b"HOLD");
+        // Compact NEXT preview (y=72..128)
+        surf.card(Area::new(rx, 72, rx + rw, 128), 12, skin.surface);
+        surf.text_centered(rcx, 78, 1, skin.muted, b"NEXT");
+        Self::draw_mini_piece(surf, rcx - 4, 108, self.next_kind, skin);
+
+        // Compact tappable HOLD preview (y=138..194)
+        surf.card(Area::new(rx, 138, rx + rw, 194), 12, skin.surface);
+        surf.text_centered(rcx, 144, 1, skin.muted, b"HOLD");
         if let Some(hk) = self.hold_kind {
-            Self::draw_mini_piece(surf, sx + sw / 2 - 4, BY + 40, hk, skin);
+            Self::draw_mini_piece(surf, rcx - 4, 174, hk, skin);
         }
 
-        // NEXT box
-        let ny = BY + 74;
-        surf.card(Area::new(sx, ny, sx + sw, ny + 64), 12, skin.surface);
-        surf.text_centered(sx + sw / 2, ny + 8, 1, skin.muted, b"NEXT");
-        Self::draw_mini_piece(surf, sx + sw / 2 - 4, ny + 40, self.next_kind, skin);
+        // Minimal quiet metrics: Score number + tappable `L1+` level skip pill
+        surf.number_centered(rcx, 214, 2, skin.ink, self.score);
+        let mut lvl_buf = [b'L', b'0', b'+', 0];
+        let lvl_slice: &[u8] = if self.level >= 10 {
+            lvl_buf[1] = b'0' + (self.level / 10);
+            lvl_buf[2] = b'0' + (self.level % 10);
+            lvl_buf[3] = b'+';
+            &lvl_buf[..4]
+        } else {
+            lvl_buf[1] = b'0' + self.level;
+            &lvl_buf[..3]
+        };
+        surf.card(Area::new(rx + 8, 256, rx + rw - 8, 294), 16, skin.surface);
+        surf.text_centered(rcx, 268, 2, skin.ink, lvl_slice);
 
-        // SCORE / LINES / LVL
-        let sy = BY + 152;
-        surf.text_centered(sx + sw / 2, sy, 1, skin.muted, b"SCORE");
-        surf.number_centered(sx + sw / 2, sy + 14, 2, skin.ink, self.score);
+        // Ergonomic right-thumb buttons: DOWN (hold soft drop) & DROP (hard drop)
+        let sbg = if self.soft_drop { skin.accent } else { skin.surface };
+        let sfg = if self.soft_drop { skin.accent_ink } else { skin.ink };
+        surf.card(Area::new(rx, 312, rx + rw, 358), 20, sbg);
+        surf.text_centered(rcx, 328, 2, sfg, b"DOWN");
 
-        surf.text_centered(sx + sw / 2, sy + 44, 1, skin.muted, b"LINES");
-        surf.number_centered(sx + sw / 2, sy + 58, 2, skin.ink, self.lines);
-
-        surf.text_centered(sx + sw / 2, sy + 88, 1, skin.muted, b"LEVEL");
-        surf.number_centered(sx + sw / 2, sy + 102, 2, skin.ink, self.level as u32);
-
-        // LVL+ skip pill (100% inside safe vertical band y=368..410)
-        let ly = BY + 292;
-        surf.card(Area::new(sx + 8, ly, sx + sw - 8, ly + 42), 18, skin.surface);
-        surf.text_centered(sx + sw / 2, ly + 14, 2, skin.ink, b"LVL +");
-
-        // Bottom pills (re-paint soft-drop active state cleanly)
-        draw_bottom_pills(surf, b"DOWN", self.soft_drop, b"DROP", false, skin);
+        surf.card(Area::new(rx, 370, rx + rw, 416), 20, skin.surface);
+        surf.text_centered(rcx, 386, 2, skin.ink, b"DROP");
     }
 
     fn draw_board(&self, surf: &mut Surface, skin: &Skin) {
@@ -453,7 +485,6 @@ impl Tetris {
         let bh = ROWS * CELL;
         surf.fill(Area::new(BX, BY, BX + bw, BY + bh), skin.bg);
 
-        // Subtle grid dots / frame
         for r in 0..ROWS as usize {
             for c in 0..COLS as usize {
                 let v = self.grid[r][c];
@@ -467,7 +498,7 @@ impl Tetris {
         }
 
         if self.alive {
-            // Ghost piece (crisp hollow outline)
+            // Crisp hollow ghost piece
             let mut gy = self.py;
             while self.fits(self.kind, self.rot, self.px, gy + 1) {
                 gy += 1;
@@ -502,19 +533,15 @@ impl Tetris {
         if self.full_dirty {
             self.full_dirty = false;
             self.board_dirty = false;
-            self.side_dirty = false;
+            self.rail_dirty = false;
             surf.clear(skin.bg);
 
-            // Corner-safe title
-            surf.text_centered(self.w / 2, 28, 2, skin.ink, b"TETRIS");
-
-            // Matrix border
             let bw = COLS * CELL;
             let bh = ROWS * CELL;
             surf.card(Area::new(BX - 3, BY - 3, BX + bw + 3, BY + bh + 3), 8, skin.line);
 
             self.draw_board(surf, skin);
-            self.draw_sidebar(surf, skin);
+            self.draw_rail(surf, skin);
 
             if !self.alive {
                 draw_overlay(surf, b"OVER", b"TAP TO RETRY", skin);
@@ -526,9 +553,9 @@ impl Tetris {
             self.board_dirty = false;
             self.draw_board(surf, skin);
         }
-        if self.side_dirty {
-            self.side_dirty = false;
-            self.draw_sidebar(surf, skin);
+        if self.rail_dirty {
+            self.rail_dirty = false;
+            self.draw_rail(surf, skin);
         }
         None
     }

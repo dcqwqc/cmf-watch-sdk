@@ -12,8 +12,10 @@
 //!   launcher; side button on the launcher pops back to the stock watch UI.
 
 mod api;
+mod icons;
 
 use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, TouchCb, TouchSample, Wp1Api, WP1_APP_SLOTS};
+use icons::{ICON_BYTES, ICON_SZ};
 use core::arch::asm;
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
@@ -31,7 +33,7 @@ static MSG_OUT_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 
 // Strict monochrome OLED palette matching stock CMF Watch Pro 1 app list (zero colour, zero blue tint).
 const BG_BLACK: u16 = 0x0000;    // #000000 true OLED black
-const ICON_BG: u16 = 0x2104;     // #202020 pure neutral dark grey circle (R=4, G=8, B=4)
+const ICON_BG: u16 = 0x2945;     // #282828 fallback neutral charcoal circle
 const TEXT_WHITE: u16 = 0xFFFF;  // #FFFFFF pure white
 const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
@@ -93,6 +95,7 @@ struct LoaderState {
     app_guard_tripped: u8,
     scr: Obj,
     launcher_root: Obj,
+    icon_buf: *mut u8,
     app_root: Obj,
     app_block: *mut u8,
     app_entry: u32,
@@ -101,6 +104,7 @@ struct LoaderState {
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
     row_clicks: [RowClick; WP1_APP_SLOTS],
+    icon_dscs: [LvImgDsc; WP1_APP_SLOTS],
     initials: [[u8; 2]; WP1_APP_SLOTS],
     touch: [TouchHook; TOUCH_HOOKS],
 }
@@ -769,10 +773,7 @@ unsafe fn delete_loader(ctx_slot: *mut *mut c_void) {
     let s = unsafe { &mut *st };
 
     unsafe { stop_running_app(s) };
-    if !s.launcher_root.is_null() {
-        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
-        s.launcher_root = null_mut();
-    }
+    free_launcher_ui(s);
     api_set_hr_enabled(0);
 
     if s.font_open != 0 {
@@ -853,11 +854,19 @@ fn scan_app_slots(s: &mut LoaderState) {
     }
 }
 
-fn build_launcher_ui(s: &mut LoaderState) {
+fn free_launcher_ui(s: &mut LoaderState) {
     if !s.launcher_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
         s.launcher_root = null_mut();
     }
+    if !s.icon_buf.is_null() {
+        unsafe { res_free(s.icon_buf) };
+        s.icon_buf = null_mut();
+    }
+}
+
+fn build_launcher_ui(s: &mut LoaderState) {
+    free_launcher_ui(s);
     let root = api_panel_create(
         s.scr,
         0,
@@ -872,21 +881,33 @@ fn build_launcher_ui(s: &mut LoaderState) {
         return;
     }
 
-    let title_txt: &[u8] = if s.app_guard_tripped != 0 {
-        b"Safe Mode\0"
-    } else {
-        b"Apps\0"
-    };
     let clear_flags = stock!(api::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ());
 
-    // Corner-safe title inside x=78..332 (scrolls naturally with the list like stock WP1 menus).
-    let title_lbl = api_label_create(root, 78, 26, 254, 44, title_txt.as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
-    if !title_lbl.is_null() {
-        clear_flags(title_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    // Match stock applist_view: no clutter header in normal mode (only show banner on Crash Guard).
+    let row_top: i32 = if s.app_guard_tripped != 0 {
+        let lbl = api_label_create(root, 78, 26, 254, 44, b"Safe Mode\0".as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
+        if !lbl.is_null() {
+            clear_flags(lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
+        84
+    } else {
+        64
+    };
+
+    // Count installed apps first so we allocate one contiguous RES buffer for all 104x104 icons.
+    let mut total = 0usize;
+    for idx in 0..WP1_APP_SLOTS {
+        if s.slots[idx].present {
+            total += 1;
+        }
+    }
+    if total > 0 {
+        let bytes = (total * ICON_BYTES) as u32;
+        s.icon_buf = res_alloc(bytes);
     }
 
-    // One continuous stock-exact vertical scrollable list covering all 16 slots (zero pagination!).
-    // `root` retains LV_OBJ_FLAG_SCROLLABLE; every row clears SCROLLABLE so drags bubble straight to `root`.
+    // One continuous stock-exact vertical scrollable list:
+    // 104x104 neutral circular pictogram icons centered at x=70, 120px row stride, labels at x=160.
     let mut count = 0usize;
     let st_ptr = s as *mut LoaderState;
     for idx in 0..WP1_APP_SLOTS {
@@ -897,9 +918,9 @@ fn build_launcher_ui(s: &mut LoaderState) {
         count += 1;
         s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
         let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
-        let y = 84 + (shown as i32) * 92;
+        let y = row_top + (shown as i32) * 120;
 
-        let row = api_panel_create(root, 14, y, 382, 86, BG_BLACK, 0);
+        let row = api_panel_create(root, 0, y, api::SCREEN_WIDTH as i32, 112, BG_BLACK, 0);
         if row.is_null() {
             continue;
         }
@@ -912,40 +933,46 @@ fn build_launcher_ui(s: &mut LoaderState) {
             rc_ptr,
         );
 
-        // Stock-style 66x66 neutral dark-grey circular icon + centered white monogram.
-        let mut ch = s.slots[idx].name[0];
-        if ch >= b'a' && ch <= b'z' {
-            ch -= 32;
-        }
-        if ch < 0x21 || ch > 0x7E {
-            ch = b'A';
-        }
-        s.initials[shown] = [ch, 0];
-
-        let badge = api_panel_create(row, 14, 10, 66, 66, ICON_BG, 33);
-        if !badge.is_null() {
-            clear_flags(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            let init_lbl = api_label_create(
-                badge,
-                0,
-                0,
-                66,
-                38,
-                s.initials[shown].as_ptr(),
-                TEXT_WHITE,
-                api::TEXT_ALIGN_CENTER,
-            );
-            if !init_lbl.is_null() {
-                clear_flags(init_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-                stock!(api::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(init_lbl, LV_ALIGN_CENTER, 0, 0);
+        if !s.icon_buf.is_null() {
+            let slot_ptr = unsafe { s.icon_buf.add(shown * ICON_BYTES) };
+            let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
+            icons::render_app_icon(&s.slots[idx].name, px);
+            s.icon_dscs[shown] = LvImgDsc {
+                header: 4u32 | ((ICON_SZ as u32) << 10) | ((ICON_SZ as u32) << 21),
+                data_size: ICON_BYTES as u32,
+                data: slot_ptr as *const u8,
+            };
+            let img = stock!(api::LV_IMG_CREATE, fn(Obj) -> Obj)(row);
+            if !img.is_null() {
+                clear_flags(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, 18, 4);
+                stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
+                    img,
+                    &s.icon_dscs[shown] as *const LvImgDsc as *const c_void,
+                );
+            }
+        } else {
+            // Defensive fallback if RES RAM is ever exhausted
+            let mut ch = s.slots[idx].name[0];
+            if ch >= b'a' && ch <= b'z' { ch -= 32; }
+            if ch < 0x21 || ch > 0x7E { ch = b'A'; }
+            s.initials[shown] = [ch, 0];
+            let badge = api_panel_create(row, 18, 4, ICON_SZ as i32, ICON_SZ as i32, ICON_BG, (ICON_SZ / 2) as u16);
+            if !badge.is_null() {
+                clear_flags(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                let init_lbl = api_label_create(badge, 0, 0, ICON_SZ as i32, 38, s.initials[shown].as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
+                if !init_lbl.is_null() {
+                    clear_flags(init_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                    stock!(api::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(init_lbl, LV_ALIGN_CENTER, 0, 0);
+                }
             }
         }
 
         let name_lbl = api_label_create(
             row,
-            98,
-            25,
-            274,
+            160,
+            38,
+            236,
             38,
             s.slots[idx].name.as_ptr(),
             TEXT_WHITE,
@@ -954,6 +981,12 @@ fn build_launcher_ui(s: &mut LoaderState) {
         if !name_lbl.is_null() {
             clear_flags(name_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         }
+    }
+
+    if !s.icon_buf.is_null() && count > 0 {
+        let total_bytes = (count * ICON_BYTES) as u32;
+        stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, total_bytes);
+        stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
     }
 
     if count == 0 {
@@ -969,8 +1002,8 @@ fn build_launcher_ui(s: &mut LoaderState) {
         );
     } else {
         // Bottom scroll clearance spacer so the last row scrolls cleanly above the rounded bottom bezel.
-        let pad_y = 84 + (count as i32) * 92;
-        let spacer = api_panel_create(root, 0, pad_y, 10, 84, BG_BLACK, 0);
+        let pad_y = row_top + (count as i32) * 120;
+        let spacer = api_panel_create(root, 0, pad_y, 10, 96, BG_BLACK, 0);
         if !spacer.is_null() {
             clear_flags(spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         }
@@ -1003,10 +1036,7 @@ unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8) {
         return;
     };
 
-    if !s.launcher_root.is_null() {
-        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
-        s.launcher_root = null_mut();
-    }
+    free_launcher_ui(s);
 
     let app_root = api_panel_create(
         s.scr,

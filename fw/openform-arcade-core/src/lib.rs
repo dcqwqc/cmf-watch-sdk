@@ -171,6 +171,10 @@ pub trait SurfaceApp {
     fn init(&mut self, w: i32, h: i32, save: &SaveState);
     fn step(&mut self, input: &InputFrame, save: &mut SaveState) -> HapticCue;
     fn render(&mut self, surf: &mut Surface);
+    /// Openform Principle P03: separate function from presentation by rendering with any active `Skin`.
+    fn render_skinned(&mut self, surf: &mut Surface, _skin: &Skin) {
+        self.render(surf);
+    }
 }
 
 const GAME_NAMES: [&[u8]; 10] = [
@@ -507,5 +511,50 @@ mod tests {
             let _ = hub.render(&mut surf);
         }
         assert!(hub.back_to_menu());
+    }
+
+    #[test]
+    fn minesweeper_sudoku_ttt_pet_preserve_dirty_rects_after_tap() {
+        let mut fb = std::vec![0u16; 410 * 502];
+        let mut save = SaveState::new();
+
+        // Minesweeper: press & release on cell (2,2) must leave surf.dirty non-empty!
+        let mut ms = Minesweeper::new();
+        ms.init(410, 502);
+        {
+            let mut surf = Surface::new(&mut fb, 410, 502);
+            SurfaceApp::render(&mut ms, &mut surf);
+            assert!(surf.dirty.finalize(410, 502) > 0);
+        }
+        ms.step(&InputFrame { touch_down: true, touch_just_pressed: true, touch_x: 130, touch_y: 170, dt_ms: 16, ..Default::default() });
+        ms.step(&InputFrame { touch_down: false, touch_just_released: true, touch_x: 130, touch_y: 170, dt_ms: 16, ..Default::default() });
+        {
+            let mut surf = Surface::new(&mut fb, 410, 502);
+            SurfaceApp::render(&mut ms, &mut surf);
+            assert!(surf.dirty.finalize(410, 502) > 0, "Minesweeper tap failed to mark dirty rects!");
+        }
+
+        // TicTacToe tap must also leave surf.dirty non-empty!
+        let mut ttt = TicTacToe::new();
+        ttt.init(410, 502);
+        {
+            let mut surf = Surface::new(&mut fb, 410, 502);
+            SurfaceApp::render(&mut ttt, &mut surf);
+            let _ = surf.dirty.finalize(410, 502);
+        }
+        ttt.step(&InputFrame { touch_down: true, touch_just_pressed: true, touch_x: 205, touch_y: 240, dt_ms: 16, ..Default::default() });
+        {
+            let mut surf = Surface::new(&mut fb, 410, 502);
+            SurfaceApp::render(&mut ttt, &mut surf);
+            assert!(surf.dirty.finalize(410, 502) > 0, "TicTacToe tap failed to mark dirty rects!");
+        }
+
+        // Tetris soft-drop + rotate + hold smoke
+        let mut tet = Blocks::new();
+        tet.init(410, 502, &save);
+        tet.step(&InputFrame { touch_down: true, touch_just_pressed: true, touch_x: 320, touch_y: 330, dt_ms: 16, ..Default::default() }, &mut save);
+        let mut surf = Surface::new(&mut fb, 410, 502);
+        SurfaceApp::render(&mut tet, &mut surf);
+        assert!(surf.dirty.finalize(410, 502) > 0);
     }
 }

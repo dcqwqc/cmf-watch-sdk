@@ -117,9 +117,10 @@ impl SurfaceApp for WatchBash {
     fn init(&mut self, w: i32, h: i32, save: &SaveState) {
         self.w = w;
         self.h = h;
-        self.box_s = (w - 86).min(h - 178).max(200);
+        // Bigger corner-safe arena (340x340 at x=35..375, y=74..414)
+        self.box_s = (w - 70).min(h - 162).max(200);
         self.box_x = (w - self.box_s) / 2;
-        self.box_y = 88;
+        self.box_y = 74;
         self.wins = save.wins_watch_bash;
         self.reset_match();
     }
@@ -148,17 +149,18 @@ impl SurfaceApp for WatchBash {
         let min_p = PAD_HALF + 8;
         let max_p = self.box_s - PAD_HALF - 8;
 
-        // Smooth left/right slide or direct touch drag on bottom half
+        // Crisp responsive slide across full width (zero lag, zero teleport)
         if input.touch_down && (input.touch_y as i32) > 64 {
             let tx = (input.touch_x as i32 - self.box_x).clamp(min_p, max_p);
-            let step = (10 * dt) / 16;
+            let step = (15 * dt) / 16;
             let diff = (tx - self.pos[0]).clamp(-step, step);
             self.pos[0] = (self.pos[0] + diff).clamp(min_p, max_p);
         }
 
         let bpx = self.bx >> 8;
         let bpy = self.by >> 8;
-        let ai_step = ((4 + (self.level as i32 / 2)) * dt) / 16;
+        // AI speed scales fairly across L1..L9 (always beatable with angled paddle returns!)
+        let ai_step = ((3 + ((self.level as i32) / 3)) * dt) / 16;
         if self.lives[1] > 0 {
             self.pos[1] = (self.pos[1] + (bpx - self.pos[1]).clamp(-ai_step, ai_step)).clamp(min_p, max_p);
         }
@@ -169,18 +171,20 @@ impl SurfaceApp for WatchBash {
             self.pos[3] = (self.pos[3] + (bpy - self.pos[3]).clamp(-ai_step, ai_step)).clamp(min_p, max_p);
         }
 
-        let spd_mul = 100 + (self.level.saturating_sub(1) as i32) * 14;
+        // Fair asymptotic ball speed cap (100% -> 148% max across L1..L9)
+        let spd_mul = 100 + (self.level.saturating_sub(1) as i32) * 6;
         self.bx += ((self.vx * spd_mul) / 100 * dt) / 25;
         self.by += ((self.vy * spd_mul) / 100 * dt) / 25;
         let x = self.bx >> 8;
         let y = self.by >> 8;
         let margin = 14 + BALL_R;
         let mut cue = HapticCue::None;
+        let vmax = 1320;
 
         if y >= self.box_s - margin && self.vy > 0 {
-            if self.lives[0] == 0 || (x - self.pos[0]).abs() <= PAD_HALF + 7 {
-                self.vy = -((self.vy * 103) / 100).min(1750);
-                self.vx = (self.vx + (x - self.pos[0]) * 8).clamp(-1750, 1750);
+            if self.lives[0] == 0 || (x - self.pos[0]).abs() <= PAD_HALF + 8 {
+                self.vy = -((self.vy * 102) / 100).min(vmax);
+                self.vx = (self.vx + (x - self.pos[0]) * 7).clamp(-vmax, vmax);
                 self.by = (self.box_s - margin - 1) << 8;
                 cue = HapticCue::Bounce;
             } else {
@@ -200,7 +204,7 @@ impl SurfaceApp for WatchBash {
 
         if y <= margin && self.vy < 0 {
             if self.lives[1] == 0 || (x - self.pos[1]).abs() <= PAD_HALF + 7 {
-                self.vy = -((self.vy * 103) / 100).max(-1750);
+                self.vy = -((self.vy * 102) / 100).max(-vmax);
                 self.by = (margin + 1) << 8;
                 cue = HapticCue::Bounce;
             } else {
@@ -213,7 +217,7 @@ impl SurfaceApp for WatchBash {
 
         if x <= margin && self.vx < 0 {
             if self.lives[2] == 0 || (y - self.pos[2]).abs() <= PAD_HALF + 7 {
-                self.vx = -((self.vx * 103) / 100).max(-1750);
+                self.vx = -((self.vx * 102) / 100).max(-vmax);
                 self.bx = (margin + 1) << 8;
                 cue = HapticCue::Bounce;
             } else {
@@ -226,7 +230,7 @@ impl SurfaceApp for WatchBash {
 
         if x >= self.box_s - margin && self.vx > 0 {
             if self.lives[3] == 0 || (y - self.pos[3]).abs() <= PAD_HALF + 7 {
-                self.vx = -((self.vx * 103) / 100).min(1750);
+                self.vx = -((self.vx * 102) / 100).min(vmax);
                 self.bx = (self.box_s - margin - 1) << 8;
                 cue = HapticCue::Bounce;
             } else {

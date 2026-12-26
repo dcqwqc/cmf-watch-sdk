@@ -233,7 +233,7 @@ impl TicTacToe {
             skin,
         );
 
-        surf.dirty.take(self.w, self.h)
+        None
     }
 }
 

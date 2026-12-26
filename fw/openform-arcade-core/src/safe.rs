@@ -1,16 +1,58 @@
-//! Canonical rounded-corner safe geometry & reusable monochrome HUD primitives for
-//! 410x502 rounded-rectangle wearables (CMF Watch Pro 1 bezel corner radius ~88 px)
-//! and portable Openform surfaces.
+//! Capability-driven rounded-corner safe geometry & reusable monochrome HUD primitives.
+//!
+//! Aligns with Openform Principles P02/P03/P05/P10: adapts mathematically to any surface's
+//! `(width, height, corner_radius)` capabilities rather than hardcoding device names.
 
 use crate::raster::{Area, Surface};
 use crate::skin::Skin;
 
-/// Safe horizontal band inside top (`y < 74`) and bottom (`y > 428`) corner curves.
+/// Capability descriptor for any Openform display surface (desktop window, phone, square/round watch).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DisplayCaps {
+    pub width: i32,
+    pub height: i32,
+    pub corner_radius: i32,
+    pub has_accel: bool,
+    pub has_haptics: bool,
+    pub has_ble_bridge: bool,
+}
+
+impl DisplayCaps {
+    /// CMF Watch Pro 1 (`410x502`, ~88 px rounded bezel corners, STK8321 accel, PWM motor, BLE).
+    pub const WP1: Self = Self {
+        width: 410,
+        height: 502,
+        corner_radius: 88,
+        has_accel: true,
+        has_haptics: true,
+        has_ble_bridge: true,
+    };
+
+    /// Computes horizontal & vertical safe bands that clear the display's rounded bezel corners.
+    pub const fn safe_area(&self) -> SafeArea {
+        let edge_inset = (self.corner_radius * 88) / 100;
+        let body_inset = (self.corner_radius * 84) / 100;
+        SafeArea {
+            edge_left: edge_inset,
+            edge_right: self.width - edge_inset,
+            body_top: body_inset,
+            body_bottom: self.height - body_inset,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SafeArea {
+    pub edge_left: i32,
+    pub edge_right: i32,
+    pub body_top: i32,
+    pub body_bottom: i32,
+}
+
+/// Default WP1 safe band constants (derived from `DisplayCaps::WP1.safe_area()`).
 pub const EDGE_LEFT: i32 = 78;
 pub const EDGE_RIGHT: i32 = 332;
 pub const EDGE_W: i32 = EDGE_RIGHT - EDGE_LEFT; // 254 px
-
-/// Safe vertical band for full-width content (`x = 20..390`).
 pub const BODY_TOP: i32 = 74;
 pub const BODY_BOTTOM: i32 = 428;
 

@@ -1,6 +1,6 @@
 [package]
 name = "openform-arcade"
-description = "13 standalone pure B&W games for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
+description = "12 standalone pure B&W games for CMF Watch Pro 1 (Wp1Api 1.4/1.5)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -29,12 +29,6 @@ bench = false
 [[bin]]
 name = "game-2048"
 path = "src/bin/game_2048.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "slither"
-path = "src/bin/slither.rs"
 test = false
 bench = false
 

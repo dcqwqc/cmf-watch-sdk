@@ -17,7 +17,7 @@ REL="$ROOT/fw/target/thumbv7em-none-eabi/release"
 "$OBJCOPY" -O binary "$REL/wp1-blank-os" "$ROOT/target/wp1/app-wp1-blank-os.bin"
 
 for name in wp1-loader wp1-sample-app openform-canvas openform-games \
-            openform-arcade tetris snake game-2048 slither chess \
+            openform-arcade tetris snake game-2048 chess \
             minesweeper sudoku tic-tac-toe hex-pulse watch-bash maze pet; do
   "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents \
     "$REL/$name" "$ROOT/target/wp1/$name.bin"
@@ -61,7 +61,6 @@ STANDALONE_GAMES = [
     ("tetris", "Tetris"),
     ("snake", "Snake"),
     ("game-2048", "2048"),
-    ("slither", "Slither"),
     ("chess", "Chess"),
     ("minesweeper", "Minesweeper"),
     ("sudoku", "Sudoku"),

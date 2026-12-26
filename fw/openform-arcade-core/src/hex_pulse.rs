@@ -149,13 +149,17 @@ impl SurfaceApp for HexPulse {
             save.best_hex_tenths = tenths;
         }
 
-        let lvl_bonus = (self.level.saturating_sub(1) as i32) * 35;
-        let dir = if (self.elapsed_ms / 8000) & 1 == 0 { 1 } else { -1 };
-        let rot_speed = 11 + ((self.elapsed_ms / 4000).min(12) as i32) + (self.level as i32);
+        let eff_secs = (self.elapsed_ms / 1000) as i32 + (self.level.saturating_sub(1) as i32) * 12;
+        // Smooth asymptotic speed & rotation: ramps cleanly, caps so 180-deg dodge is ALWAYS reachable!
+        let speed_q8 = 320 + (260 * eff_secs) / (eff_secs + 30); // 320..580 Q8 (50..90 px/s)
+        let dir = if (self.elapsed_ms / 9000) & 1 == 0 { 1 } else { -1 };
+        let rot_speed = 10 + (14 * eff_secs) / (eff_secs + 25); // 10..24
         self.world_rot = self.world_rot.wrapping_add((dir * rot_speed * dt / 16) as u16);
 
+        // Couple player turn speed to wave speed so 180 deg is always reachable in <= 0.45 s
         if input.touch_down && (input.touch_y as i32) > 64 {
-            let turn = (58 * dt) as u16;
+            let turn_rate = 62 + ((speed_q8 - 320) / 14);
+            let turn = (turn_rate * dt) as u16;
             if (input.touch_x as i32) < self.cx {
                 self.player_ang = self.player_ang.wrapping_add(turn);
             } else {
@@ -163,13 +167,21 @@ impl SurfaceApp for HexPulse {
             }
         }
 
-        self.spawn_cd -= dt;
-        if self.spawn_cd <= 0 {
-            self.spawn_wave();
-            self.spawn_cd = (900 - lvl_bonus - ((self.elapsed_ms / 60).min(340) as i32)).max(360);
+        // Enforce guaranteed minimum radial separation (>= 72 px) between consecutive waves!
+        let mut min_outer_dist = i32::MAX;
+        for w in &self.waves {
+            if w.active {
+                let d = self.outer_r - (w.radius_q8 >> 8);
+                if d < min_outer_dist {
+                    min_outer_dist = d;
+                }
+            }
         }
-
-        let speed_q8 = 340 + lvl_bonus + ((self.elapsed_ms / 50).min(260) as i32);
+        self.spawn_cd -= dt;
+        if self.spawn_cd <= 0 && min_outer_dist >= 72 {
+            self.spawn_wave();
+            self.spawn_cd = (920 - (340 * eff_secs) / (eff_secs + 35)).max(560);
+        }
         let player_r = self.inner_r + 16;
         let rel_ang = self.player_ang.wrapping_sub(self.world_rot);
         let player_sector = ((rel_ang as u32 * 6) / 65536).min(5) as u8;

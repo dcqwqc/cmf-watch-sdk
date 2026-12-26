@@ -9,12 +9,12 @@ use crate::skin::{Skin, SKIN_MONOCHROME};
 use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
 const COLS: i32 = 16;
-const ROWS: i32 = 16;
-const CELL: i32 = 21; // 336x336 board centered at x=37..373, y=82..418 (100% corner-safe!)
+const ROWS: i32 = 18;
+const CELL: i32 = 22; // 352x396 BIG playfield at x=29..381, y=62..458 (100% corner-safe!)
 const MAX_LEN: usize = (COLS * ROWS) as usize;
 
-// Step interval (ms) per speed level 1..=9
-const SPEED_MS: [u16; 9] = [175, 152, 132, 114, 98, 86, 76, 68, 60];
+// Fair asymptotic step interval (ms) per level 1..=9: brisk at L9, always reactable on touch!
+const SPEED_MS: [u16; 9] = [175, 155, 138, 122, 108, 96, 88, 80, 74];
 
 pub struct Snake {
     w: i32,
@@ -46,16 +46,16 @@ impl Snake {
         Self {
             w: 410,
             h: 502,
-            bx: 37,
-            by: 82,
+            bx: 29,
+            by: 62,
             body: [(0, 0); MAX_LEN],
             len: 4,
             dir: (1, 0),
             queue: [(0, 0); 2],
             qlen: 0,
-            food: (11, 8),
+            food: (11, 9),
             old_tail: None,
-            old_head: (8, 8),
+            old_head: (8, 9),
             accum_ms: 0,
             level: 1,
             score: 0,
@@ -64,7 +64,7 @@ impl Snake {
             full_dirty: true,
             step_dirty: false,
             hud_dirty: false,
-            swipe: SwipeTracker::new(18, true),
+            swipe: SwipeTracker::new(16, true),
             rng: Rng::new(0x5A4E_1234),
         }
     }
@@ -73,7 +73,7 @@ impl Snake {
         self.w = w;
         self.h = h;
         self.bx = (w - COLS * CELL) / 2;
-        self.by = 82;
+        self.by = 62;
         self.best = save.best_snake;
         self.reset();
     }
@@ -146,20 +146,36 @@ impl Snake {
             return HapticCue::None;
         }
 
-        if let Gesture::Swipe(d) = self.swipe.update(input) {
-            let cand = match d {
-                Dir::Left => (-1, 0),
-                Dir::Right => (1, 0),
-                Dir::Up => (0, -1),
-                Dir::Down => (0, 1),
-            };
-            self.push_dir(cand);
+        match self.swipe.update(input) {
+            Gesture::Swipe(d) => {
+                let cand = match d {
+                    Dir::Left => (-1, 0),
+                    Dir::Right => (1, 0),
+                    Dir::Up => (0, -1),
+                    Dir::Down => (0, 1),
+                };
+                self.push_dir(cand);
+            }
+            Gesture::Tap(tx, ty) if ty >= 62 => {
+                // Tap-quadrant fallback relative to center (great for quick 1-thumb turns)
+                let dx = tx - self.w / 2;
+                let dy = ty - (self.by + (ROWS * CELL) / 2);
+                let cand = if dx.abs() >= dy.abs() {
+                    if dx < 0 { (-1, 0) } else { (1, 0) }
+                } else if dy < 0 {
+                    (0, -1)
+                } else {
+                    (0, 1)
+                };
+                self.push_dir(cand);
+            }
+            _ => {}
         }
 
         self.accum_ms = self.accum_ms.saturating_add(input.dt_ms);
         let lvl_idx = (self.level.saturating_sub(1) as usize).min(8);
-        let auto_boost = (self.score.min(18) * 2) as u16;
-        let interval = SPEED_MS[lvl_idx].saturating_sub(auto_boost).max(52);
+        let auto_boost = (self.score.min(16) * 2) as u16;
+        let interval = SPEED_MS[lvl_idx].saturating_sub(auto_boost).max(74);
         if self.accum_ms < interval {
             return HapticCue::None;
         }

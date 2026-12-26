@@ -275,7 +275,7 @@ impl Sudoku {
             }
         }
 
-        surf.dirty.take(self.w, self.h)
+        None
     }
 }
 

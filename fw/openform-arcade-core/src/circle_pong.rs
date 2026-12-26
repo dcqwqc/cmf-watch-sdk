@@ -1,19 +1,22 @@
 //! Hyper-optimized Monochrome Circle Pong — exact minimalist ring + rounded-cap paddle + thin
 //! geometric center score.
 //!
-//! - Smooth left/right half-screen rotation (zero teleporting).
-//! - Quiet top-center `L1..L9` speed/level skip (tap top-center `y < 60, x = 155..255` anytime).
-//! - Zero-`isqrt`, zero-`atan2` per-pixel AA + incremental cap-only paddle redraws + score-box-only impact updates.
+//! Difficulty & fairness guarantees (always gets harder, NEVER mathematically impossible):
+//! - Asymptotic ball speed curve (168 -> 310 px/s max, normalized on every bounce — zero runaway spikes).
+//! - Paddle angular velocity scales proportionally with ball speed so a 180-deg cross is ALWAYS reachable
+//!   with >= 280 ms human reaction margin, even at L9 / score 100.
+//! - Minimum radial bounce angle clamp (<= 40 deg from inward normal) eliminates impossible rim-skimming chords.
+//! - Smooth left/right half-screen rotation (zero teleporting), quiet top-center `L1..L9` speed skip.
+//! - Zero-`isqrt` AA rasterizer, incremental cap-only paddle updates, score-box-only impact updates.
 
 use crate::math::{angle_diff, atan2_u16, cos_q12, isqrt, sin_q12, Rng, Q12};
 use crate::raster::{Area, Surface, BLACK, GREY, RING_DIM, RING_GREY, SCORE_GREY, WHITE};
 use crate::{HapticCue, InputFrame, SaveState, SurfaceApp};
 
-const RING_HALF_W: i32 = 8;    // 16 px thick ring & paddle
-const BALL_R: i32 = 13;        // 26 px diameter crisp white ball
+const RING_HALF_W: i32 = 8; // 16 px thick ring & paddle
+const BALL_R: i32 = 13;     // 26 px diameter crisp white ball
 const DIGIT_H: i32 = 78;
 const DIGIT_STROKE_Q: i32 = 10;
-const ROT_SPEED_PER_MS: i32 = 44;
 
 pub struct CirclePong {
     w: i32,
@@ -56,8 +59,8 @@ impl CirclePong {
             prev_ball: (205, 254),
             paddle_ang: 16384,
             prev_paddle_ang: 16384,
-            paddle_half_span: 4800,
-            prev_paddle_span: 4800,
+            paddle_half_span: 5000,
+            prev_paddle_span: 5000,
             level: 1,
             score: 0,
             best: 0,
@@ -70,26 +73,47 @@ impl CirclePong {
         }
     }
 
-    fn base_speed_q8(&self) -> i32 {
-        (4 * 256 + 64) + ((self.level.saturating_sub(1) as i32) * 145)
+    /// Asymptotic ball speed in Q8 px per 25ms tick:
+    /// Starts at 1060 (~166 px/s) and smoothly approaches 1960 (~306 px/s) — tense, never impossible.
+    fn target_speed_q8(&self) -> i32 {
+        let eff = self.score as i32 + (self.level.saturating_sub(1) as i32) * 8;
+        // Hyperbolic curve: 1060 + 900 * eff / (eff + 22) -> 1060 at 0, 1465 at 18, 1700 at 50, cap < 1960
+        1060 + (900 * eff) / (eff + 22)
     }
 
-    fn base_span(&self) -> u16 {
-        4800u16.saturating_sub((self.level.saturating_sub(1) as u16) * 180).max(3400)
+    /// Paddle half-span in u16 angle units: starts ~27.5 deg, asymptotically floors at ~19.5 deg.
+    fn target_span(&self) -> u16 {
+        let eff = self.score as i32 + (self.level.saturating_sub(1) as i32) * 8;
+        let shrink = (1450 * eff) / (eff + 24);
+        (5000 - shrink).max(3550) as u16
+    }
+
+    /// Paddle angular speed (u16 units/ms) coupled to ball speed so a full 180-deg cross is
+    /// ALWAYS humanly reachable with >= 280 ms reaction time at every score/level.
+    fn rot_speed_per_ms(&self) -> i32 {
+        let spd = self.target_speed_q8();
+        // 50 units/ms (~275 deg/s) at start -> up to 74 units/ms (~406 deg/s) at max speed
+        50 + ((spd - 1060).max(0) * 24) / 900
+    }
+
+    fn normalize_velocity(&mut self, target_spd: i32) {
+        let cur = isqrt((self.vx * self.vx + self.vy * self.vy) as u32).max(1) as i32;
+        self.vx = (self.vx * target_spd) / cur;
+        self.vy = (self.vy * target_spd) / cur;
     }
 
     fn reset_round(&mut self) {
         self.bx = 0;
         self.by = 0;
-        let spread = self.rng.range(-8500, 8500);
+        let spread = self.rng.range(-7500, 7500);
         let ang = 16384i32.wrapping_add(spread) as u16;
-        let speed_q8 = self.base_speed_q8();
-        self.vx = (cos_q12(ang) * speed_q8) / Q12;
-        self.vy = (sin_q12(ang) * speed_q8) / Q12;
         self.score = 0;
+        let spd = self.target_speed_q8();
+        self.vx = (cos_q12(ang) * spd) / Q12;
+        self.vy = (sin_q12(ang) * spd) / Q12;
         self.paddle_ang = 16384;
         self.prev_paddle_ang = 16384;
-        self.paddle_half_span = self.base_span();
+        self.paddle_half_span = self.target_span();
         self.prev_paddle_span = self.paddle_half_span;
         self.prev_ball = (self.cx, self.cy);
         self.alive = true;
@@ -139,11 +163,9 @@ impl SurfaceApp for CirclePong {
             && ((input.touch_x as i32) - self.cx).abs() <= 52
         {
             self.level = if self.level >= 9 { 1 } else { self.level + 1 };
-            let target_spd = self.base_speed_q8();
-            let cur_spd = isqrt((self.vx * self.vx + self.vy * self.vy) as u32).max(1) as i32;
-            self.vx = ((self.vx * target_spd) / cur_spd).clamp(-2350, 2350);
-            self.vy = ((self.vy * target_spd) / cur_spd).clamp(-2350, 2350);
-            self.paddle_half_span = self.base_span();
+            let spd = self.target_speed_q8();
+            self.normalize_velocity(spd);
+            self.paddle_half_span = self.target_span();
             self.lvl_dirty = true;
             return HapticCue::Tap;
         }
@@ -164,10 +186,9 @@ impl SurfaceApp for CirclePong {
 
         let dt = (input.dt_ms as i32).clamp(10, 40);
 
-        // Smooth left/right rotation (zero teleporting)
+        // Smooth left/right half-screen rotation (zero teleporting)
         if input.touch_down && (input.touch_y as i32) >= 58 {
-            let speed = ROT_SPEED_PER_MS + (self.level.saturating_sub(1) as i32) * 3;
-            let delta = (speed * dt) as u16;
+            let delta = (self.rot_speed_per_ms() * dt) as u16;
             if (input.touch_x as i32) < self.cx {
                 self.paddle_ang = self.paddle_ang.wrapping_add(delta);
             } else {
@@ -185,7 +206,7 @@ impl SurfaceApp for CirclePong {
 
         if dist2 >= bounce_r * bounce_r {
             let ball_ang = atan2_u16(self.by, self.bx);
-            let angular_tol = self.paddle_half_span as i32 + 1450;
+            let angular_tol = self.paddle_half_span as i32 + 1550;
             let offset = angle_diff(ball_ang, self.paddle_ang);
 
             if offset.abs() <= angular_tol {
@@ -200,26 +221,34 @@ impl SurfaceApp for CirclePong {
                 self.bx = (px * (bounce_r as i32 - 2) * 256) / dist;
                 self.by = (py * (bounce_r as i32 - 2) * 256) / dist;
 
+                // Apply controlled paddle-offset spin, then clamp outgoing angle to <= ~38 deg from
+                // inward normal so the ball NEVER skims the rim on an unreactable short chord.
                 let tx = -ny;
                 let ty = nx;
-                let spin = offset / 28;
-                self.vx = ((self.vx * 1025) / 1000 + (tx * spin) / Q12).clamp(-2350, 2350);
-                self.vy = ((self.vy * 1025) / 1000 + (ty * spin) / Q12).clamp(-2350, 2350);
+                let spin = offset / 26;
+                self.vx += (tx * spin) / Q12;
+                self.vy += (ty * spin) / Q12;
 
-                let cur_spd = isqrt((self.vx * self.vx + self.vy * self.vy) as u32) as i32;
-                let min_spd = self.base_speed_q8();
-                if cur_spd < min_spd {
-                    self.vx = (self.vx * min_spd) / cur_spd.max(1);
-                    self.vy = (self.vy * min_spd) / cur_spd.max(1);
+                let mut v_rad = (self.vx * nx + self.vy * ny) / Q12;
+                let mut v_tan = (self.vx * tx + self.vy * ty) / Q12;
+                if v_rad < 200 {
+                    v_rad = 200;
                 }
+                let max_tan = (v_rad * 78) / 100; // tan(38 deg) ~= 0.78 -> chord >= 234 px always!
+                v_tan = v_tan.clamp(-max_tan, max_tan);
+                self.vx = (nx * v_rad + tx * v_tan) / Q12;
+                self.vy = (ny * v_rad + ty * v_tan) / Q12;
 
                 self.score += 1;
                 if self.score > self.best {
                     self.best = self.score;
                     save.best_circle_pong = self.best;
                 }
-                let shrink = (self.score.min(20) * 55) as u16;
-                self.paddle_half_span = self.base_span().saturating_sub(shrink).max(3200);
+
+                // Exact deterministic asymptotic speed + paddle width
+                let spd = self.target_speed_q8();
+                self.normalize_velocity(spd);
+                self.paddle_half_span = self.target_span();
                 self.score_dirty = true;
                 return HapticCue::Score;
             } else {
@@ -271,7 +300,6 @@ impl SurfaceApp for CirclePong {
             return;
         }
 
-        // 1. Erase previous ball
         let old_ball_box = Area::at(self.prev_ball, BALL_R + 2);
         surf.fill(old_ball_box, BLACK);
 
@@ -282,7 +310,6 @@ impl SurfaceApp for CirclePong {
             surf.paint_ring_region(old_ball_box, c, r, RING_HALF_W, ring_col, pad);
         }
 
-        // 2. Score box only on hit or ball overlap
         let sbox = self.score_box();
         if self.score_dirty || old_ball_box.meets(sbox) {
             self.score_dirty = false;
@@ -290,7 +317,6 @@ impl SurfaceApp for CirclePong {
             surf.big_number_centered(self.cx, self.cy, DIGIT_H, DIGIT_STROKE_Q, SCORE_GREY, self.score);
         }
 
-        // 3. Cap-only incremental paddle redraw
         if self.paddle_ang != self.prev_paddle_ang || self.paddle_half_span != self.prev_paddle_span {
             let old_a0 = self.prev_paddle_ang.wrapping_sub(self.prev_paddle_span);
             let old_a1 = self.prev_paddle_ang.wrapping_add(self.prev_paddle_span);
@@ -306,7 +332,6 @@ impl SurfaceApp for CirclePong {
             surf.paint_ring_region(tip1, c, r, RING_HALF_W, ring_col, pad);
         }
 
-        // 4. New ball
         surf.disc_aa(cur_ball, BALL_R, WHITE);
     }
 }
