@@ -419,6 +419,13 @@ pub fn render_app_icon(name: &[u8], out_px: &mut [u16]) {
         c.rrect(31, 40, 66, 73, 7, WHITE);
         c.rect(38, 52, 58, 55, CIRCLE_BG);
         c.rect(38, 59, 52, 62, CIRCLE_BG);
+    } else if contains_ci(name, b"vault") || contains_ci(name, b"stealth") {
+        // Stealth Vault: minimalist geometric padlock silhouette (shackle ring + body + keyhole)
+        c.ring_q(mid, 41 * 4, 42, 13, WHITE);
+        c.rect(36, 44, 68, 52, CIRCLE_BG);
+        c.rrect(32, 47, 72, 74, 6, WHITE);
+        c.disc_q(mid, 58 * 4, 15, CIRCLE_BG);
+        c.rect(50, 58, 54, 68, CIRCLE_BG);
     } else if contains_ci(name, b"lab") || contains_ci(name, b"hardware") {
         // Hardware Lab: precision microchip with symmetric pins
         for d in [-10, 0, 10] {
@@ -427,6 +434,51 @@ pub fn render_app_icon(name: &[u8], out_px: &mut [u16]) {
         }
         c.rrect(36, 36, 68, 68, 6, WHITE);
         c.rrect(43, 43, 61, 61, 3, CIRCLE_BG);
+    } else if contains_ci(name, b"setting") {
+        // Settings: crisp 8-tooth gear ring
+        c.line(52, 29, 52, 75, 13, WHITE);
+        c.line(29, 52, 75, 52, 13, WHITE);
+        c.line(36, 36, 68, 68, 13, WHITE);
+        c.line(68, 36, 36, 68, 13, WHITE);
+        c.disc_q(mid, mid, 68, WHITE);
+        c.disc_q(mid, mid, 32, CIRCLE_BG);
+    } else if contains_ci(name, b"exercise") || contains_ci(name, b"sport") {
+        // Exercise: bold athletic energy bolt
+        c.line(56, 30, 41, 53, 14, WHITE);
+        c.line(41, 53, 57, 53, 12, WHITE);
+        c.line(57, 53, 46, 74, 14, WHITE);
+    } else if contains_ci(name, b"heart") {
+        // Heart Rate: smooth geometric monochrome heart
+        c.disc_q(42 * 4, 44 * 4, 42, WHITE);
+        c.disc_q(62 * 4, 44 * 4, 42, WHITE);
+        c.line(35, 49, 52, 71, 20, WHITE);
+        c.line(69, 49, 52, 71, 20, WHITE);
+        c.disc_q(52 * 4, 54 * 4, 34, WHITE);
+    } else if contains_ci(name, b"timer") {
+        // Timer: crisp stopwatch dial + crown + hand
+        c.rect(46, 28, 58, 32, WHITE);
+        c.ring_q(mid, 55 * 4, 72, 11, WHITE);
+        c.line(52, 55, 52, 43, 10, WHITE);
+        c.line(52, 55, 62, 55, 10, WHITE);
+    } else if contains_ci(name, b"alarm") {
+        // Alarm: clean bell silhouette + clapper
+        c.disc_q(mid, 45 * 4, 52, WHITE);
+        c.rrect(39, 45, 65, 64, 4, WHITE);
+        c.rrect(33, 61, 71, 67, 3, WHITE);
+        c.disc_q(mid, 71 * 4, 16, WHITE);
+    } else if contains_ci(name, b"flash") {
+        // Flashlight: sleek vertical torch + beam rays
+        c.rrect(44, 46, 60, 74, 4, WHITE);
+        c.rrect(39, 38, 65, 48, 3, WHITE);
+        c.line(52, 27, 52, 33, 8, MID_GREY);
+        c.line(39, 30, 43, 34, 8, MID_GREY);
+        c.line(65, 30, 61, 34, 8, MID_GREY);
+    } else if contains_ci(name, b"find") || contains_ci(name, b"phone") {
+        // Find Phone: clean handset outline + broadcast waves
+        c.rrect(39, 31, 65, 73, 6, WHITE);
+        c.rrect(43, 36, 61, 65, 3, CIRCLE_BG);
+        c.disc_q(mid, 69 * 4, 7, CIRCLE_BG);
+        c.disc_q(mid, 50 * 4, 12, WHITE);
     } else {
         // Clean geometric fallback
         c.rrect(35, 35, 69, 69, 9, WHITE);

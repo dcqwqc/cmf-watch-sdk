@@ -28,7 +28,10 @@ pub const TEXT_ALIGN_CENTER: u8 = 2;
 
 /// Stock `11.0.0.57` addresses verified in `docs/recon-wp1.md` (used internally by `wp1-loader`).
 pub const UI_VIEW_PAINT: u32 = 0x1014_824D;
+pub const VIEW_STACK_PUSH_VIEW: u32 = 0x1014_884B;
 pub const VIEW_STACK_POP: u32 = 0x1011_0C7D;
+/// Shared `W1HK` SRAM hook table & zero-flash-wear BLE mailbox exposed by `wp1-stub` v4.
+pub const HOOKS_SRAM_ADDR: u32 = 0x183F_0C40;
 pub const LV_DISP_GET_SCR_ACT: u32 = 0x100B_BAC9;
 pub const LV_OBJ_CREATE: u32 = 0x100B_D6AD;
 pub const LV_OBJ_DEL: u32 = 0x1013_8D67;

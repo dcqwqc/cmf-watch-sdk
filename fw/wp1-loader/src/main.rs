@@ -66,6 +66,46 @@ macro_rules! stock {
 /// Lives in `.data` (relocated into writable `RES` RAM!).
 static mut ACTIVE_LOADER: *mut LoaderState = null_mut();
 
+const STOCK_SHORTCUTS: [(&[u8], u16); 7] = [
+    (b"Settings\0", 0x0031),
+    (b"Exercise\0", 0x0052),
+    (b"Heart Rate\0", 0x006F),
+    (b"Timer\0", 0x0048),
+    (b"Alarm\0", 0x0068),
+    (b"Flashlight\0", 0x006C),
+    (b"Find Phone\0", 0x0030),
+];
+const MAX_DRAWER_ROWS: usize = WP1_APP_SLOTS + STOCK_SHORTCUTS.len();
+
+/// Shared SRAM hook & zero-flash-wear BLE mailbox table exposed by `wp1-stub` v4 at `0x183F0C40`.
+const W1HK_MAGIC: u32 = 0x4B48_3157;
+
+#[repr(C)]
+struct Wp1HooksSram {
+    magic: u32,
+    version: u32,
+    _on_view: usize,
+    _on_key: usize,
+    _on_ble: usize,
+    _core_block: usize,
+    safe_mode: u8,
+    applist_ram: u8,
+    inbox_len: u16,
+    outbox_len: u16,
+    _pad: u16,
+    inbox: [u8; 256],
+    outbox: [u8; 256],
+}
+
+fn sram_hooks() -> Option<&'static mut Wp1HooksSram> {
+    let ptr = api::HOOKS_SRAM_ADDR as *mut Wp1HooksSram;
+    if unsafe { core::ptr::read_volatile(&(*ptr).magic) } == W1HK_MAGIC {
+        Some(unsafe { &mut *ptr })
+    } else {
+        None
+    }
+}
+
 #[derive(Copy, Clone)]
 struct SlotInfo {
     present: bool,
@@ -77,6 +117,8 @@ struct SlotInfo {
 struct RowClick {
     loader: *mut LoaderState,
     slot: u8,
+    _pad: u8,
+    stock_view: u16,
 }
 
 #[repr(C)]
@@ -103,9 +145,9 @@ struct LoaderState {
     font_open: u32,
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
-    row_clicks: [RowClick; WP1_APP_SLOTS],
-    icon_dscs: [LvImgDsc; WP1_APP_SLOTS],
-    initials: [[u8; 2]; WP1_APP_SLOTS],
+    row_clicks: [RowClick; MAX_DRAWER_ROWS],
+    icon_dscs: [LvImgDsc; MAX_DRAWER_ROWS],
+    initials: [[u8; 2]; MAX_DRAWER_ROWS],
     touch: [TouchHook; TOUCH_HOOKS],
 }
 
@@ -522,6 +564,18 @@ extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
     if buf.is_null() || cap == 0 {
         return -22;
     }
+    if let Some(hk) = sram_hooks() {
+        let avail = unsafe { core::ptr::read_volatile(&hk.inbox_len) } as usize;
+        if avail == 0 {
+            return 0;
+        }
+        let n = avail.min(cap as usize).min(api::MSG_IN_MAX as usize);
+        unsafe {
+            core::ptr::copy_nonoverlapping(hk.inbox.as_ptr(), buf, n);
+            core::ptr::write_volatile(&mut hk.inbox_len, 0);
+        }
+        return n as i32;
+    }
     let mut file: FsFile = [0; 0x2C];
     if fs_open(&mut file, MSG_IN_PATH, api::FS_O_READ) < 0 {
         return 0;
@@ -532,7 +586,6 @@ extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
         cap.min(api::MSG_IN_MAX) as usize,
     );
     fs_close(&mut file);
-    // 0 bytes: the stub (BLE thread) has created the file but not written it yet. Leave it for the next poll.
     if n > 0 {
         fs_unlink(MSG_IN_PATH);
     }
@@ -542,6 +595,14 @@ extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
 extern "C" fn api_msg_send(data: *const u8, len: u32) -> i32 {
     if data.is_null() || len == 0 || len > api::MSG_OUT_MAX {
         return -22;
+    }
+    if let Some(hk) = sram_hooks() {
+        let n = len as usize;
+        unsafe {
+            core::ptr::copy_nonoverlapping(data, hk.outbox.as_mut_ptr(), n);
+            core::ptr::write_volatile(&mut hk.outbox_len, n as u16);
+        }
+        return 0;
     }
     fs_unlink(MSG_OUT_PATH);
     let mut file: FsFile = [0; 0x2C];
@@ -865,6 +926,34 @@ fn free_launcher_ui(s: &mut LoaderState) {
     }
 }
 
+fn is_pinned_top(name: &[u8; 24]) -> bool {
+    let mut len = 0;
+    while len < name.len() && name[len] != 0 {
+        len += 1;
+    }
+    for needle in [b"vault".as_slice(), b"stealth".as_slice()] {
+        if len >= needle.len() {
+            for i in 0..=(len - needle.len()) {
+                let mut ok = true;
+                for j in 0..needle.len() {
+                    let mut c = name[i + j];
+                    if c >= b'A' && c <= b'Z' {
+                        c += 32;
+                    }
+                    if c != needle[j] {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn build_launcher_ui(s: &mut LoaderState) {
     free_launcher_ui(s);
     let root = api_panel_create(
@@ -894,13 +983,23 @@ fn build_launcher_ui(s: &mut LoaderState) {
         64
     };
 
-    // Count installed apps first so we allocate one contiguous RES buffer for all 104x104 icons.
-    let mut total = 0usize;
-    for idx in 0..WP1_APP_SLOTS {
-        if s.slots[idx].present {
-            total += 1;
+    // Build display order: pin Stealth Vault at the very top, then remaining custom apps 0..15,
+    // followed by the essential stock watch shortcuts (Settings, Exercise, Heart Rate, Timer, Alarm, Flashlight, Find Phone).
+    let mut order = [0usize; WP1_APP_SLOTS];
+    let mut custom_count = 0usize;
+    for pass in 0..2 {
+        for idx in 0..WP1_APP_SLOTS {
+            if !s.slots[idx].present {
+                continue;
+            }
+            let pinned = is_pinned_top(&s.slots[idx].name);
+            if (pass == 0 && pinned) || (pass == 1 && !pinned) {
+                order[custom_count] = idx;
+                custom_count += 1;
+            }
         }
     }
+    let total = custom_count + STOCK_SHORTCUTS.len();
     if total > 0 {
         let bytes = (total * ICON_BYTES) as u32;
         s.icon_buf = res_alloc(bytes);
@@ -910,13 +1009,24 @@ fn build_launcher_ui(s: &mut LoaderState) {
     // 104x104 neutral circular pictogram icons centered at x=70, 120px row stride, labels at x=160.
     let mut count = 0usize;
     let st_ptr = s as *mut LoaderState;
-    for idx in 0..WP1_APP_SLOTS {
-        if !s.slots[idx].present {
-            continue;
-        }
+
+    for pos in 0..total {
+        let (slot_u8, stock_view, name_slice, name_ptr): (u8, u16, &[u8], *const u8) =
+            if pos < custom_count {
+                let idx = order[pos];
+                (idx as u8, 0, &s.slots[idx].name, s.slots[idx].name.as_ptr())
+            } else {
+                let (label, vid) = STOCK_SHORTCUTS[pos - custom_count];
+                (0xFF, vid, label, label.as_ptr())
+            };
         let shown = count;
         count += 1;
-        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
+        s.row_clicks[shown] = RowClick {
+            loader: st_ptr,
+            slot: slot_u8,
+            _pad: 0,
+            stock_view,
+        };
         let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
         let y = row_top + (shown as i32) * 120;
 
@@ -936,7 +1046,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
         if !s.icon_buf.is_null() {
             let slot_ptr = unsafe { s.icon_buf.add(shown * ICON_BYTES) };
             let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
-            icons::render_app_icon(&s.slots[idx].name, px);
+            icons::render_app_icon(name_slice, px);
             s.icon_dscs[shown] = LvImgDsc {
                 header: 4u32 | ((ICON_SZ as u32) << 10) | ((ICON_SZ as u32) << 21),
                 data_size: ICON_BYTES as u32,
@@ -952,8 +1062,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
                 );
             }
         } else {
-            // Defensive fallback if RES RAM is ever exhausted
-            let mut ch = s.slots[idx].name[0];
+            let mut ch = name_slice[0];
             if ch >= b'a' && ch <= b'z' { ch -= 32; }
             if ch < 0x21 || ch > 0x7E { ch = b'A'; }
             s.initials[shown] = [ch, 0];
@@ -974,7 +1083,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
             38,
             236,
             38,
-            s.slots[idx].name.as_ptr(),
+            name_ptr,
             TEXT_WHITE,
             api::TEXT_ALIGN_LEFT,
         );
@@ -1015,7 +1124,14 @@ extern "C" fn on_app_row_click(event: Obj) {
     if rc_ptr.is_null() {
         return;
     }
-    let (loader_ptr, slot) = unsafe { ((*rc_ptr).loader, (*rc_ptr).slot) };
+    let (loader_ptr, slot, stock_view) = unsafe { ((*rc_ptr).loader, (*rc_ptr).slot, (*rc_ptr).stock_view) };
+    if stock_view != 0 {
+        let _ = stock!(api::VIEW_STACK_PUSH_VIEW, fn(u16, *const c_void) -> i32)(
+            stock_view,
+            core::ptr::null(),
+        );
+        return;
+    }
     if loader_ptr.is_null() {
         return;
     }
