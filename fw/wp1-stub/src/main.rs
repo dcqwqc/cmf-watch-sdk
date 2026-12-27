@@ -187,10 +187,15 @@ pub(crate) fn hooks() -> &'static mut Wp1Hooks {
 }
 
 /// Boot supervisor hook replacing `bl 0x10110968` (`view_stack_init`) at `0x10049186`.
+/// Keeps `CORE_GUARD_PATH` armed on success so `WP1CORE.BIN` itself disarms it only after
+/// surviving its first watchface paint — eliminating any `on_view`/`on_msg` bootloop window.
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_boot_hook() -> i32 {
     let rc = stock!(symbols::VIEW_STACK_INIT, fn() -> i32)();
     let hk = hooks();
+    if !hk.core_block.is_null() {
+        return rc;
+    }
 
     if fs_exists(CORE_GUARD_PATH) {
         fs_unlink(CORE_GUARD_PATH);
@@ -202,11 +207,10 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
         let armed = fs_write_file(CORE_GUARD_PATH, 0, &VIEW_NAME[..4], 3) == 0;
         hk.core_block = block;
         let entry: CoreMain = unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
-        let core_rc = entry(hk as *mut Wp1Hooks);
-        if armed {
-            fs_unlink(CORE_GUARD_PATH);
-        }
-        if core_rc != 0 {
+        if entry(hk as *mut Wp1Hooks) != 0 {
+            if armed {
+                fs_unlink(CORE_GUARD_PATH);
+            }
             unsafe { wp1_memset((&mut hk.on_view) as *mut _ as *mut u8, 0, 20) };
             res_free(block);
         }
