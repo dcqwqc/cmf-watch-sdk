@@ -249,10 +249,11 @@ pub extern "C" fn wp1_msg_hook(msg: *mut u8, timeout: i32) -> i32 {
 static CRITICAL_VIDS: [u8; 9] = [0x0F, 0x1C, 0x1D, 0x1E, 0x2F, 0x31, 0x72, 0x73, 0x8A];
 
 /// Global side-button hook replacing `_launcher_key_event_handle` (`0x100493FA` + `0x10049414`).
-/// Hardwires long-press power (`0x00200001`) and all 9 critical recovery/OTA/power views straight to stock.
+/// Hardwires long-press power (`0x00200001`), 6 s emergency hold (`0x00400001`), and all 9 critical
+/// recovery/OTA/power views straight to stock.
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_key_hook(view_id: u16, key_event: u32) {
-    let mut crit = key_event == symbols::KEY_POWER_LONG_DOWN;
+    let mut crit = (key_event & 0x0060_0000) != 0;
     for &c in &CRITICAL_VIDS {
         if c as u16 == view_id {
             crit = true;
