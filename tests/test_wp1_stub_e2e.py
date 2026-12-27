@@ -532,12 +532,16 @@ class Wp1StubE2eTest(unittest.TestCase):
                 msg_payload = b"\x01HELLO"
                 skey = bytes(range(1, 17))
                 aes_msg_ct = link.encrypt(skey, b"\x01SECRET!")
+                aes_info_ct = link.encrypt(skey, b"\x01")
                 set_skey_cmds = [f"set *(unsigned char *)(0x1800d147 + {i}) = {b:#x}" for i, b in enumerate(skey)]
+                zero_skey_cmds = [f"set *(unsigned char *)(0x1800d147 + {i}) = 0" for i in range(16)]
                 gdb_cmds = [
                     f"x/1wx {fw.WP1_BLE_CALL:#x}",
                     f"x/1wx {fw.WP1_BOOT_CALL:#x}",
                     f"x/1wx {fw.WP1_MSG_CALL:#x}",
                     f"x/1wx {fw.WP1_KEY_CALL:#x}",
+                    f"x/1hx {fw.WP1_AT_GETSECRET_BR:#x}",
+                    f"x/1hx {fw.WP1_AT_SETSECRET_BR:#x}",
                     f"tbreak *{WP1_OS_MUTEX_LOCK:#x}",
                     "continue",
                     f'printf "W1HK_MAGIC=0x%08x\\n", *(unsigned int *){hooks_addr:#x}',
@@ -555,12 +559,18 @@ class Wp1StubE2eTest(unittest.TestCase):
                     *call_ble("MSG1", 0x90A5, msg_payload),
                     f'printf "SRAM_INBOX_LEN=%u\\n", *(unsigned short *)({hooks_addr:#x} + 30)',
                     *call_ble("MOT1", 0x90A3, bytes([200, 0])),
-                    # Live K1-AES verification on Cortex-M4: pair K1 + set session key, reject plaintext (-13),
-                    # then accept stock ROM AES-128-CBC encrypted CMD_MSG and return AES-encrypted "WP1\x00"!
+                    # Live K1-AES + privacy scrub verification on Cortex-M4:
+                    # 1) Pair K1 with zero session key -> plaintext CMD_INFO is scrubbed (slots/battery=0, auth_required=1)
+                    #    and encrypted CMD_MSG is rejected with -13 when session key is zero!
                     "set *(unsigned int *)0x180d84bc = 0x11223344",
+                    *zero_skey_cmds,
+                    *call_ble("INFO_PAIRED_SCRUB", 0x90A0, b""),
+                    *call_ble("ZEROSKEY_REJECT", 0x90A5, aes_msg_ct),
+                    # 2) Install live session key -> plaintext still rejected (-13), encrypted CMD_INFO returns full
+                    #    telemetry (slots=0x0001, battery>0), and encrypted CMD_MSG writes 7 bytes to SRAM inbox!
                     *set_skey_cmds,
-                    *call_ble("INFO_PAIRED", 0x90A0, b""),
                     *call_ble("PLAIN_REJECT", 0x90A5, b"\x01BAD"),
+                    *call_ble("AES_INFO", 0x90A0, aes_info_ct),
                     *call_ble("AES_MSG", 0x90A5, aes_msg_ct),
                     f'printf "SRAM_INBOX_LEN_AES=%u\\n", *(unsigned short *)({hooks_addr:#x} + 30)',
                     "set *(unsigned int *)0x180d84bc = 0",
@@ -570,11 +580,12 @@ class Wp1StubE2eTest(unittest.TestCase):
                 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
                 (ARTIFACT_DIR / "ble-gdb.log").write_text(gdb_out, encoding="utf-8")
 
-                # Verify patched bl instructions + live W1HK SRAM table initialized by wp1_boot_hook!
+                # Verify patched bl instructions + disabled AT GETSECRET/SETSECRET + live W1HK SRAM table!
                 self.assertIn(f"0x{expected_ble_bl:08x}", gdb_out.lower(), f"BLE_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn(f"0x{expected_boot_bl:08x}", gdb_out.lower(), f"BOOT_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn(f"0x{expected_msg_bl:08x}", gdb_out.lower(), f"MSG_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn(f"0x{expected_key_bl:08x}", gdb_out.lower(), f"KEY_CALL bl mismatch:\n{gdb_out}")
+                self.assertGreaterEqual(gdb_out.lower().count("0xbf00"), 2, f"AT GETSECRET/SETSECRET not NOP'd:\n{gdb_out}")
                 self.assertIn("W1HK_MAGIC=0x4b483157", gdb_out, f"W1HK SRAM table not initialized at boot:\n{gdb_out}")
 
                 # Verify INFO1: ABI 1.2 (W1 byte 1 = 0x02), "WP1B", mask=0x0001, auth_required=0
@@ -597,10 +608,20 @@ class Wp1StubE2eTest(unittest.TestCase):
                 self.assertIn("MSG1_W0=0x00315057", gdb_out)
                 self.assertIn("SRAM_INBOX_LEN=5", gdb_out)
 
-                # Verify paired K1 flips auth_required bit, rejects plaintext (-13 = 0xF3), and round-trips K1-AES!
-                self.assertIn("W3=0x00010001", gdb_out.split("INFO_PAIRED_W0=")[1].splitlines()[0])
+                # Verify paired K1 scrubs plaintext CMD_INFO (battery=0, slots=0, only auth_required=1 in W3)
+                scrub_line = gdb_out.split("INFO_PAIRED_SCRUB_W0=")[1].splitlines()[0]
+                self.assertIn("W1=0x00000201", scrub_line)
+                self.assertIn("W2=0x00000000", scrub_line)
+                self.assertIn("W3=0x00010000", scrub_line)
+
+                # Verify zero session key rejects even valid ciphertext (-13 = 0xF3)
+                self.assertIn("ZEROSKEY_REJECT_RC=4", gdb_out)
+                self.assertIn("ZEROSKEY_REJECT_W0=0xf3315057", gdb_out)
+
+                # Verify plaintext rejected (-13), encrypted CMD_INFO returns 48B AES ciphertext, encrypted CMD_MSG round-trips!
                 self.assertIn("PLAIN_REJECT_RC=4", gdb_out)
                 self.assertIn("PLAIN_REJECT_W0=0xf3315057", gdb_out)
+                self.assertIn("AES_INFO_RC=48", gdb_out)
                 self.assertIn("AES_MSG_RC=16", gdb_out)
                 self.assertIn("SRAM_INBOX_LEN_AES=7", gdb_out)
                 aes_line = gdb_out.split("AES_MSG_W0=")[1].splitlines()[0]

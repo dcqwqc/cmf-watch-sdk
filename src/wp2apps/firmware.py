@@ -239,6 +239,11 @@ WP1_SURFACE_VIEWS = (
 WP1_BOOT_CALL, WP1_STOCK_VIEW_STACK_INIT = 0x10049186, 0x10110968
 WP1_MSG_CALL, WP1_STOCK_RECEIVE_MSG = 0x10049216, 0x1013DDA8
 WP1_KEY_CALL, WP1_KEY_CB_LIT, WP1_STOCK_KEY_HANDLE = 0x100493FA, 0x10049414, 0x10048D59
+# Security hardening: disable BLE AT GETSECRET (`0x100D41A4: bgt -> nop`) and AT SETSECRET (`0x100D40C6: ble -> nop`)
+# so nearby BLE devices cannot read or overwrite NVRAM `APP_SECRET` to forge a silent rebind.
+WP1_AT_GETSECRET_BR, WP1_STOCK_GETSECRET_BR = 0x100D41A4, bytes.fromhex("05dc")
+WP1_AT_SETSECRET_BR, WP1_STOCK_SETSECRET_BR = 0x100D40C6, bytes.fromhex("06dd")
+WP1_THUMB_NOP = bytes.fromhex("00bf")
 # Key-forwarding whitelist (0x101593D2): replace 2 dead regulatory-info slots (0x007D reguinfo, 0x007E lawinfo)
 # with 0x0012 (applist_view) and 0x00F0 (wp1_app_view) so RAM apps receive MSG_VIEW_KEY on side-button press.
 WP1_KEY_WL_SLOT = 0x101593D2 + 44
@@ -860,6 +865,8 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
         put(out, WP1_KEY_CALL, thumb_bl(WP1_KEY_CALL, WP1_STOCK_KEY_HANDLE & ~1), thumb_bl(WP1_KEY_CALL, key_hook & ~1))
         put(out, WP1_KEY_CB_LIT, struct.pack("<I", WP1_STOCK_KEY_HANDLE), struct.pack("<I", key_hook))
         put(out, WP1_KEY_WL_SLOT, WP1_STOCK_KEY_WL_PAIR, WP1_NEW_KEY_WL_PAIR)
+        put(out, WP1_AT_GETSECRET_BR, WP1_STOCK_GETSECRET_BR, WP1_THUMB_NOP)
+        put(out, WP1_AT_SETSECRET_BR, WP1_STOCK_SETSECRET_BR, WP1_THUMB_NOP)
     elif applist_proc:
         put(
             out,

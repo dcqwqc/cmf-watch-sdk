@@ -396,6 +396,9 @@ def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
             ):
                 off = va - firmware.APP_VBASE
                 allowed_offsets.update(range(off, off + 4))
+            for va in (firmware.WP1_AT_GETSECRET_BR, firmware.WP1_AT_SETSECRET_BR):
+                off = va - firmware.APP_VBASE
+                allowed_offsets.update(range(off, off + 2))
         else:
             applist_proc_off = (firmware.WP1_APPLIST_VIEW_REC - firmware.APP_VBASE) + 4
             allowed_offsets.update(range(applist_proc_off, applist_proc_off + 4))
@@ -583,13 +586,20 @@ class Wp1BleClient:
                 self.replies.put_nowait((seq, c2, body))
         self._buf = b""
 
-    async def _request(self, cmd_id: int, payload: bytes = b"", timeout: float = 6.0) -> bytes:
+    async def _request(
+        self,
+        cmd_id: int,
+        payload: bytes = b"",
+        timeout: float = 6.0,
+        *,
+        force_aes: bool = False,
+    ) -> bytes:
         import asyncio
         assert self.replies is not None
         if cmd_id != CMD_INFO and not self._info_probed and self._session_key is not None:
             await self.info()
         self._seq = (self._seq + 1) & 0x7FFF or 1
-        use_aes = self._encrypt_cmd and cmd_id != CMD_INFO
+        use_aes = force_aes or (self._encrypt_cmd and cmd_id != CMD_INFO)
         wire_payload = payload
         if use_aes:
             if self._session_key is None:
@@ -630,9 +640,14 @@ class Wp1BleClient:
         self._session_key = skey
 
     async def info(self) -> Wp1Info:
+        if self._session_key is not None and self._encrypt_cmd:
+            return parse_info(await self._request(CMD_INFO, b"\x01", force_aes=True))
         info = parse_info(await self._request(CMD_INFO))
         self._info_probed = True
         self._encrypt_cmd = info.abi_major == 1 and info.abi_minor >= 2 and info.auth_required
+        if self._session_key is not None and self._encrypt_cmd:
+            # Paired v4 stub scrubs plaintext CMD_INFO; re-query over K1-AES for full telemetry.
+            return parse_info(await self._request(CMD_INFO, b"\x01", force_aes=True))
         return info
 
     async def push(self, slot: int, data: bytes, *, validate_package: bool = True, tries: int = 3) -> None:

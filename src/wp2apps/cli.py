@@ -711,6 +711,9 @@ def cmd_wp1_ble(args):
             await client.attach()
             if args.action == "info":
                 info = await client.info()
+                if info.auth_required:
+                    await client.authenticate(_wp1_key())
+                    info = await client.info()
                 print(json.dumps({
                     "abi": f"{info.abi_major}.{info.abi_minor}",
                     "battery_percent": info.battery_percent,

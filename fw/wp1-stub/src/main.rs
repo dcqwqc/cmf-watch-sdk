@@ -123,11 +123,17 @@ pub unsafe extern "C" fn __aeabi_memclr(_dst: *mut c_void, _n: usize) {
         ".global __aeabi_memclr4",
         ".thumb_func",
         "__aeabi_memclr4:",
+        ".global __aeabi_memclr8",
+        ".thumb_func",
+        "__aeabi_memclr8:",
         "mov r2, r1",
         "movs r1, #0",
         ".global memset",
         ".thumb_func",
         "memset:",
+        ".global wp1_memset",
+        ".thumb_func",
+        "wp1_memset:",
         "ldr r3, ={f}",
         "bx r3",
         f = const symbols::STOCK_MEMSET,
@@ -141,13 +147,24 @@ pub unsafe extern "C" fn __aeabi_memcpy(_dst: *mut c_void, _src: *const c_void, 
         ".global __aeabi_memcpy4",
         ".thumb_func",
         "__aeabi_memcpy4:",
+        ".global __aeabi_memcpy8",
+        ".thumb_func",
+        "__aeabi_memcpy8:",
         ".global memcpy",
         ".thumb_func",
         "memcpy:",
+        ".global wp1_memcpy",
+        ".thumb_func",
+        "wp1_memcpy:",
         "ldr r3, ={f}",
         "bx r3",
         f = const symbols::STOCK_MEMCPY,
     )
+}
+
+unsafe extern "C" {
+    pub(crate) fn wp1_memset(dst: *mut u8, val: i32, n: usize) -> *mut u8;
+    pub(crate) fn wp1_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
 }
 
 #[inline(always)]
@@ -160,12 +177,8 @@ fn crc32(init: u32, ptr: *const u8, len: usize) -> u32 {
 pub(crate) fn hooks() -> &'static mut Wp1Hooks {
     let ptr = symbols::HOOKS_SRAM_ADDR as *mut Wp1Hooks;
     if unsafe { (*ptr).magic } != W1HK_MAGIC {
-        let _ = stock!(symbols::STOCK_MEMSET, fn(*mut u8, i32, usize) -> *mut u8)(
-            ptr as *mut u8,
-            0,
-            size_of::<Wp1Hooks>(),
-        );
         unsafe {
+            wp1_memset(ptr as *mut u8, 0, size_of::<Wp1Hooks>());
             (*ptr).magic = W1HK_MAGIC;
             (*ptr).version = 4;
         }
@@ -194,11 +207,7 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
             fs_unlink(CORE_GUARD_PATH);
         }
         if core_rc != 0 {
-            let _ = stock!(symbols::STOCK_MEMSET, fn(*mut u8, i32, usize) -> *mut u8)(
-                (&mut hk.on_view) as *mut _ as *mut u8,
-                0,
-                20,
-            );
+            unsafe { wp1_memset((&mut hk.on_view) as *mut _ as *mut u8, 0, 20) };
             res_free(block);
         }
     }
@@ -212,7 +221,7 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_msg_hook(msg: *mut u8, timeout: i32) -> i32 {
     let rc = stock!(symbols::RECEIVE_MSG, fn(*mut u8, i32) -> i32)(msg, timeout);
-    if rc != 0 && !msg.is_null() {
+    if rc != 0 {
         let mtype = unsafe { *msg.add(2) };
         if mtype != 4 && mtype != 7 && mtype != 43 && mtype != 44 {
             let hk = hooks();
@@ -536,7 +545,7 @@ extern "C" fn res_free(_ptr: *mut u8) {
 
 #[inline(never)]
 pub(crate) fn fs_open(file: *mut FsFile, path: *const u8, flags: u8) -> i32 {
-    let _ = stock!(symbols::STOCK_MEMSET, fn(*mut FsFile, i32, usize) -> *mut c_void)(file, 0, 0x2C);
+    unsafe { wp1_memset(file as *mut u8, 0, 0x2C) };
     stock!(symbols::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(file, path, flags)
 }
 
