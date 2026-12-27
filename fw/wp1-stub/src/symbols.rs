@@ -82,11 +82,16 @@ pub const LVGL_BITMAP_FONT_OPEN: u32 = 0x1011_BB51;
 pub const LVGL_BITMAP_FONT_CLOSE: u32 = 0x1011_BC61;
 pub const FONT_PATH_32: u32 = 0x1015_B604;
 
-/// Memory allocators: `app_mem` (64 KiB pool) and `ui_mem` RES (~3.0 MiB at `0x180F4800`).
+/// Memory allocators & cache maintenance: `app_mem` (64 KiB) and `ui_mem` RES (~3.0 MiB at `0x180F4800`).
 pub const APP_MEM_MALLOC: u32 = 0x1013_DE53;
 pub const APP_MEM_FREE: u32 = 0x1013_DE57;
 pub const UI_MEM_RES_ALLOC: u32 = 0x1010_EBD5;
 pub const UI_MEM_RES_FREE: u32 = 0x1010_EC01;
+pub const MEM_DCACHE_CLEAN: u32 = 0x1013_2173;
+pub const MEM_DCACHE_SYNC: u32 = 0x100A_2FE5;
+
+/// Launcher main-loop `receive_msg(&msg, timeout)` call (`0x10049216` -> `0x1013DDA9`).
+pub const RECEIVE_MSG: u32 = 0x1013_DDA9;
 
 /// Zephyr filesystem APIs (`/NOR:/` writable FAT12 `udisk` partition).
 pub const FS_OPEN: u32 = 0x100A_5F15;

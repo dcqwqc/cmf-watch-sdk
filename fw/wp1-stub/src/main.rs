@@ -3,15 +3,16 @@
 
 //! CMF Watch Pro 1 (`D395` / `11.0.0.57`) Final "Never Flash Again" XIP Bootloader Stub (`WP1S` v4).
 //!
-//! Zero UI in flash. Fits strictly inside the `0x10000340..0x10001000` (`0xCC0` = 3,264 B) cave:
-//! - Exposes `W1HK` SRAM hook table + 512 B zero-flash-wear BLE mailbox at `0x183F0C40`.
-//! - `wp1_boot_hook`: initializes `W1HK` and loads optional `/NOR:/WP1CORE.BIN` under Crash Guard.
-//! - `wp1_surface_proc`: routes 10 user-facing watch surfaces through `W1HK.on_view` and hands
-//!   `applist_view` (`0x0012`) directly to `/NOR:/WP1LOAD.BIN` (falling back cleanly to unmodified
-//!   stock `applist_view` when no loader is installed or Crash Guard trips).
-//! - `wp1_key_hook`: routes side-button events to `W1HK.on_key` while hardwiring long-press power
-//!   (`0x00200001`) and all critical recovery/OTA/power views straight to stock.
-//! - BLE (`0x90A0..=0x90FF`, ABI 1.2): K1 session AES when paired, SRAM mailbox, `W1HK.on_ble`.
+//! Zero hardcoded visuals in flash. Fits strictly inside the `0x10000340..0x10001000` (`0xCC0` B) cave:
+//! - `W1HK` SRAM hook table + 512 B zero-flash-wear BLE mailbox at `0x183F0C40`.
+//! - `wp1_boot_hook` (`0x10049186`): initializes `W1HK` and loads optional `/NOR:/WP1CORE.BIN` under Crash Guard.
+//! - `wp1_surface_proc` (10 user views): routes surfaces through `W1HK.on_view` and hands `applist_view` (`0x0012`)
+//!   directly to `/NOR:/WP1LOAD.BIN` (falling back cleanly to stock `applist_view` with Safe-Mode side-button exit).
+//! - `wp1_key_hook` (`0x100493FA` / `0x10049414`): routes side-button events to `W1HK.on_key` while hardwiring
+//!   long-press power (`0x00200001`) and all 9 critical recovery/OTA/power views straight to stock.
+//! - `wp1_msg_hook` (`0x10049216`): routes launcher system messages (screen timeout, wake, raise-to-wake,
+//!   notifications, AOD, settings, charging) to `W1HK.on_msg` while hardwiring exit/OTA/pairing untouchable.
+//! - BLE (`0x90A0..=0x90FF`, ABI 1.2): K1-session AES-128-CBC when paired, SRAM mailbox, `W1HK.on_ble`.
 
 mod ble;
 mod symbols;
@@ -40,19 +41,20 @@ pub(crate) const CORE_GUARD_PATH: *const u8 = b"/NOR:/WP1CORE.FLG\0".as_ptr();
 /// Shared SRAM hook & zero-flash-wear BLE mailbox table at `0x183F0C40`.
 #[repr(C)]
 pub struct Wp1Hooks {
-    pub magic: u32,
-    pub version: u32,
-    pub on_view: Option<ViewProc>,
-    pub on_key: Option<extern "C" fn(u16, u32) -> i32>,
-    pub on_ble: Option<extern "C" fn(u16, *const u8, u32, *mut u8, u32) -> i32>,
-    pub core_block: *mut u8,
-    pub safe_mode: u8,
-    pub applist_ram: u8,
-    pub inbox_len: u16,
-    pub outbox_len: u16,
-    pub _pad: u16,
-    pub inbox: [u8; 256],
-    pub outbox: [u8; 256],
+    pub magic: u32,                                                     // +0x00
+    pub version: u32,                                                   // +0x04
+    pub on_view: Option<ViewProc>,                                      // +0x08
+    pub on_key: Option<extern "C" fn(u16, u32) -> i32>,                 // +0x0C
+    pub on_ble: Option<extern "C" fn(u16, *const u8, u32, *mut u8, u32) -> i32>, // +0x10
+    pub on_msg: Option<extern "C" fn(*mut u8) -> i32>,                  // +0x14
+    pub core_block: *mut u8,                                            // +0x18
+    pub safe_mode: u8,                                                  // +0x1C
+    pub applist_ram: u8,                                                // +0x1D
+    pub inbox_len: u16,                                                 // +0x1E
+    pub outbox_len: u16,                                                // +0x20
+    pub _pad: u16,                                                      // +0x22
+    pub inbox: [u8; 256],                                               // +0x24
+    pub outbox: [u8; 256],                                              // +0x124
 }
 
 #[repr(C)]
@@ -73,6 +75,7 @@ pub struct StubHeaderV4 {
     pub boot_hook: extern "C" fn() -> i32,
     pub key_hook: extern "C" fn(u16, u32),
     pub hooks_addr: u32,
+    pub msg_hook: extern "C" fn(*mut u8, i32) -> i32,
 }
 
 unsafe impl Sync for StubHeaderV4 {}
@@ -96,6 +99,7 @@ pub static HEADER: StubHeaderV4 = StubHeaderV4 {
     boot_hook: wp1_boot_hook,
     key_hook: wp1_key_hook,
     hooks_addr: symbols::HOOKS_SRAM_ADDR,
+    msg_hook: wp1_msg_hook,
 };
 
 #[repr(C)]
@@ -182,7 +186,7 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
     }
 
     if let Ok((block, entry_off)) = load_wp2a_ram(CORE_PATH) {
-        let armed = fs_write_file(CORE_GUARD_PATH, 0, b"WP1C", 3) == 0;
+        let armed = fs_write_file(CORE_GUARD_PATH, 0, &VIEW_NAME[..4], 3) == 0;
         hk.core_block = block;
         let entry: CoreMain = unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
         let core_rc = entry(hk as *mut Wp1Hooks);
@@ -190,11 +194,40 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
             fs_unlink(CORE_GUARD_PATH);
         }
         if core_rc != 0 {
-            hk.on_view = None;
-            hk.on_key = None;
-            hk.on_ble = None;
-            hk.core_block = null_mut();
+            let _ = stock!(symbols::STOCK_MEMSET, fn(*mut u8, i32, usize) -> *mut u8)(
+                (&mut hk.on_view) as *mut _ as *mut u8,
+                0,
+                20,
+            );
             res_free(block);
+        }
+    }
+    rc
+}
+
+/// Launcher main-loop message hook replacing `bl receive_msg` at `0x10049216`.
+/// Lets `WP1CORE.BIN` intercept screen timeout (5), wake (6), BT (8), charge (23), notifications/view-push (48),
+/// AOD (50..57), settings (46/65..67), and clock return (61/63). Hardwires exit/OTA (4), key (7), and pairing (43/44)
+/// untouchable, and invokes `msg.callback` on suppression so synchronous callers never deadlock.
+#[unsafe(no_mangle)]
+pub extern "C" fn wp1_msg_hook(msg: *mut u8, timeout: i32) -> i32 {
+    let rc = stock!(symbols::RECEIVE_MSG, fn(*mut u8, i32) -> i32)(msg, timeout);
+    if rc != 0 && !msg.is_null() {
+        let mtype = unsafe { *msg.add(2) };
+        if mtype != 4 && mtype != 7 && mtype != 43 && mtype != 44 {
+            let hk = hooks();
+            if hk.safe_mode == 0 {
+                if let Some(cb) = hk.on_msg {
+                    if cb(msg) != 0 {
+                        let done = unsafe { rd_u32(msg, 12) };
+                        if done != 0 {
+                            let f: extern "C" fn(*mut u8, i32, i32) = unsafe { transmute(done as usize) };
+                            f(msg, 0, 0);
+                        }
+                        return 0;
+                    }
+                }
+            }
         }
     }
     rc
@@ -203,17 +236,14 @@ pub extern "C" fn wp1_boot_hook() -> i32 {
 static CRITICAL_VIDS: [u8; 9] = [0x0F, 0x1C, 0x1D, 0x1E, 0x2F, 0x31, 0x72, 0x73, 0x8A];
 
 /// Global side-button hook replacing `_launcher_key_event_handle` (`0x100493FA` + `0x10049414`).
-/// Hardwires long-press power (`0x00200001`) and all critical recovery/OTA/power views to stock.
+/// Hardwires long-press power (`0x00200001`) and all 9 critical recovery/OTA/power views straight to stock.
 #[unsafe(no_mangle)]
 pub extern "C" fn wp1_key_hook(view_id: u16, key_event: u32) {
     let mut crit = key_event == symbols::KEY_POWER_LONG_DOWN;
-    if !crit && view_id < 256 {
-        let v = view_id as u8;
-        for &c in &CRITICAL_VIDS {
-            if c == v {
-                crit = true;
-                break;
-            }
+    for &c in &CRITICAL_VIDS {
+        if c as u16 == view_id {
+            crit = true;
+            break;
         }
     }
     if !crit {
@@ -230,17 +260,18 @@ pub extern "C" fn wp1_key_hook(view_id: u16, key_event: u32) {
 }
 
 static STOCK_VIDS: [u8; 10] = [0x10, 0x01, 0x12, 0x4B, 0x44, 0x14, 0x46, 0x15, 0x7F, 0x22];
-static STOCK_ADDRS: [u32; 10] = [
-    symbols::STOCK_CLOCK_PROC,
-    symbols::STOCK_MAIN_PROC,
-    symbols::APPLIST_VIEW_PROC,
-    symbols::STOCK_ACTIVITY_PROC,
-    symbols::STOCK_WEATHER_PROC,
-    symbols::STOCK_HEART_PROC,
-    symbols::STOCK_SLEEP_PROC,
-    symbols::STOCK_MSG_PROC,
-    symbols::STOCK_CALL_PROC,
-    symbols::STOCK_AOD_PROC,
+/// `(addr - 0x1004_0001) >> 2` for each 4-byte-aligned stock Thumb view proc (fits in u16, saves 20 B).
+static STOCK_OFFS: [u16; 10] = [
+    ((symbols::STOCK_CLOCK_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_MAIN_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::APPLIST_VIEW_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_ACTIVITY_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_WEATHER_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_HEART_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_SLEEP_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_MSG_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_CALL_PROC - 0x1004_0001) >> 2) as u16,
+    ((symbols::STOCK_AOD_PROC - 0x1004_0001) >> 2) as u16,
 ];
 
 /// Zero-UI unified surface trampoline for all 10 user-facing watch views.
@@ -276,7 +307,6 @@ pub extern "C" fn wp1_surface_proc(view_id: u16, msg_id: u8, msg_data: *mut u8) 
             }
             return rc;
         }
-        // Stock applist_view doesn't handle MSG_VIEW_KEY (0x81) because 0x0012 is whitelisted for RAM.
         if msg_id == symbols::MSG_VIEW_KEY
             && (msg_data as usize as u32) == symbols::KEY_POWER_SHORT_UP
         {
@@ -287,7 +317,8 @@ pub extern "C" fn wp1_surface_proc(view_id: u16, msg_id: u8, msg_data: *mut u8) 
 
     for i in 0..STOCK_VIDS.len() {
         if STOCK_VIDS[i] as u16 == view_id {
-            return stock!(STOCK_ADDRS[i], fn(u16, u8, *mut u8) -> i32)(view_id, msg_id, msg_data);
+            let addr = 0x1004_0001u32 + ((STOCK_OFFS[i] as u32) << 2);
+            return stock!(addr, fn(u16, u8, *mut u8) -> i32)(view_id, msg_id, msg_data);
         }
     }
     0
@@ -327,22 +358,28 @@ pub extern "C" fn wp1_view_proc(view_id: u16, msg_id: u8, msg_data: *mut u8) -> 
     0
 }
 
-#[inline(never)]
-fn pop_view() {
-    let _ = stock!(symbols::VIEW_STACK_POP, fn() -> i32)();
+#[unsafe(naked)]
+extern "C" fn pop_view() {
+    core::arch::naked_asm!("ldr r3, ={f}", "bx r3", f = const symbols::VIEW_STACK_POP)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn wp1_read_accel_xyz(out: *mut [f32; 3]) -> i32 {
-    if out.is_null() {
-        return -22;
-    }
-    stock!(symbols::PROP_ACCEL_GET, fn(*mut [f32; 3]) -> i32)(out)
+#[unsafe(naked)]
+pub extern "C" fn wp1_read_accel_xyz(_out: *mut [f32; 3]) -> i32 {
+    core::arch::naked_asm!("ldr r3, ={f}", "bx r3", f = const symbols::PROP_ACCEL_GET)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn wp1_set_hr_enabled(enable: u32) {
-    stock!(symbols::SET_HR_FLAG, fn(u32) -> ())(if enable != 0 { 1 } else { 0 });
+#[unsafe(naked)]
+pub extern "C" fn wp1_set_hr_enabled(_enable: u32) {
+    core::arch::naked_asm!(
+        "cmp r0, #0",
+        "it ne",
+        "movne r0, #1",
+        "ldr r3, ={f}",
+        "bx r3",
+        f = const symbols::SET_HR_FLAG
+    )
 }
 
 fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
@@ -372,7 +409,7 @@ fn layout_session(view_id: u16, view_data: *mut *mut c_void) -> i32 {
     s.loader_ctx = null_mut();
     unsafe { *view_data.add(3) = raw as *mut c_void };
 
-    let armed = fs_write_file(GUARD_PATH, 0, b"WP1G", 3) == 0;
+    let armed = fs_write_file(GUARD_PATH, 0, &VIEW_NAME[..4], 3) == 0;
     let entry: LoaderMain = unsafe { transmute(((block as u32 + entry_off) | 1) as usize) };
     let rc = entry(view_id, symbols::MSG_VIEW_LAYOUT, view_data as *mut u8, &mut s.loader_ctx);
     if rc != 0 {
@@ -408,6 +445,7 @@ unsafe fn rd_u32(p: *const u8, off: usize) -> u32 {
 }
 
 /// Shared loader for both `/NOR:/WP1CORE.BIN` (boot) and `/NOR:/WP1LOAD.BIN` (drawer).
+/// Cleans and syncs SPI1/PSRAM D-cache before returning so relocated Thumb code is coherent on real silicon.
 #[inline(never)]
 fn load_wp2a_ram(path: *const u8) -> Result<(*mut u8, u32), ()> {
     let mut file = core::mem::MaybeUninit::<FsFile>::uninit();
@@ -485,13 +523,15 @@ fn load_open_wp2a(file: *mut FsFile) -> Result<(*mut u8, u32), ()> {
         return Err(());
     }
 
+    stock!(symbols::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(block, image_size);
+    stock!(symbols::MEM_DCACHE_SYNC, fn() -> ())();
     unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
     Ok((block, entry))
 }
 
-#[inline(never)]
-fn res_free(ptr: *mut u8) {
-    stock!(symbols::UI_MEM_RES_FREE, fn(*mut u8) -> ())(ptr);
+#[unsafe(naked)]
+extern "C" fn res_free(_ptr: *mut u8) {
+    core::arch::naked_asm!("ldr r3, ={f}", "bx r3", f = const symbols::UI_MEM_RES_FREE)
 }
 
 #[inline(never)]
@@ -500,9 +540,9 @@ pub(crate) fn fs_open(file: *mut FsFile, path: *const u8, flags: u8) -> i32 {
     stock!(symbols::FS_OPEN, fn(*mut FsFile, *const u8, u8) -> i32)(file, path, flags)
 }
 
-#[inline(never)]
-pub(crate) fn fs_close(file: *mut FsFile) {
-    let _ = stock!(symbols::FS_CLOSE, fn(*mut FsFile) -> i32)(file);
+#[unsafe(naked)]
+pub(crate) extern "C" fn fs_close(_file: *mut FsFile) {
+    core::arch::naked_asm!("ldr r3, ={f}", "bx r3", f = const symbols::FS_CLOSE)
 }
 
 #[inline(never)]
@@ -552,9 +592,9 @@ pub(crate) fn fs_write_file(path: *const u8, offset: u32, data: &[u8], flags: u8
     status
 }
 
-#[inline(never)]
-pub(crate) fn fs_unlink(path: *const u8) {
-    let _ = stock!(symbols::FS_UNLINK, fn(*const u8) -> i32)(path);
+#[unsafe(naked)]
+pub(crate) extern "C" fn fs_unlink(_path: *const u8) {
+    core::arch::naked_asm!("ldr r3, ={f}", "bx r3", f = const symbols::FS_UNLINK)
 }
 
 #[inline(never)]

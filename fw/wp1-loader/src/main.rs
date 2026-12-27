@@ -87,6 +87,7 @@ struct Wp1HooksSram {
     _on_view: usize,
     _on_key: usize,
     _on_ble: usize,
+    _on_msg: usize,
     _core_block: usize,
     safe_mode: u8,
     applist_ram: u8,

@@ -4,6 +4,7 @@
 //! - `CMD_INFO` (0x90A0): plaintext read-only, reports `auth_required` / `core_present` / `safe_mode`.
 //! - `0x90A1..=0x90FF`: stock ROM AES-128-CBC + PKCS#7 + CRC-32 (`0x1008980D`/`0x10089749`) under
 //!   live K1 session key (`0x1800D147`) whenever paired (`K1 != 0`).
+//! - `CMD_OPEN` (0x90A4): opens optional LE `u16` `view_id` if `len >= 2`, else `CUSTOM_VIEW_ID` (`0x00F0`).
 //! - `CMD_MSG` (0x90A5): zero-flash-wear 512 B SRAM mailbox inside `W1HK`.
 //! - `0x90A6..=0x90FF`: forwarded dynamically to `W1HK.on_ble` from `/NOR:/WP1CORE.BIN`.
 
@@ -61,14 +62,40 @@ extern "C" fn wp1_ble_c(buf: *mut u8, len: u32, frame: *const u8) -> i32 {
     if cmd_id < CMD_INFO || cmd_id > CMD_MAX {
         return 0;
     }
+    let mut pkt = core::mem::MaybeUninit::<[u8; 11 + 80]>::uninit();
+    let pp = pkt.as_mut_ptr() as *mut u8;
+    let n = wp1_ble_handle(cmd_id, buf as *const u8, len, unsafe { pp.add(11) }, 80);
+    if n > 0 {
+        let blen = (n as usize).min(80);
+        unsafe {
+            *pp = 0xF5;
+            core::ptr::write_unaligned(pp.add(1) as *mut u16, (blen as u16).to_be());
+            core::ptr::write_unaligned(pp.add(3) as *mut u16, 0xFFFF);
+            let w5 = core::ptr::read_unaligned(frame.add(5) as *const u16);
+            let w7 = core::ptr::read_unaligned(frame.add(7) as *const u16);
+            core::ptr::write_unaligned(pp.add(5) as *mut u16, w5.to_be());
+            core::ptr::write_unaligned(pp.add(7) as *mut u16, w7.to_be());
+            core::ptr::write_unaligned(pp.add(9) as *mut u16, cmd_id.to_be());
+        }
+        let _ = stock!(symbols::BLE_SEND_DATA, fn(*const u8, u32) -> i32)(pp, (11 + blen) as u32);
+    }
+    0
+}
 
-    let mut reply = core::mem::MaybeUninit::<[u8; 64]>::uninit();
-    let rp = reply.as_mut_ptr() as *mut u8;
+/// Unified BLE command processor (used by live `wp1_ble_c` and directly testable in QEMU GDB).
+/// Enforces K1-session AES-128-CBC + PKCS#7 + CRC-32 (`0x1008980D` / `0x10089749`) on `0x90A1..=0x90FF`
+/// whenever the watch is paired (`K1 != 0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wp1_ble_handle(
+    cmd_id: u16,
+    payload: *const u8,
+    len: u32,
+    out: *mut u8,
+    out_cap: u32,
+) -> i32 {
+    let cap = (out_cap as usize).min(80);
     let enc = is_paired() && cmd_id != CMD_INFO;
-    let (mut p_in, mut p_len) = (buf as *const u8, (len as usize).min(496));
-
-    let mut out_ptr: *const u8 = rp;
-    let mut out_len: usize = 0;
+    let (mut p_in, mut p_len) = (payload, (len as usize).min(496));
 
     if enc {
         let mut pt_len: u16 = 0;
@@ -86,52 +113,33 @@ extern "C" fn wp1_ble_c(buf: *mut u8, len: u32, frame: *const u8) -> i32 {
             core::ptr::null_mut()
         };
         if pt.is_null() || pt_len == 0 {
-            out_len = write_status(rp, 64, -13);
-        } else {
-            p_in = pt as *const u8;
-            p_len = (pt_len as usize).min(496);
+            return write_status(out, -13) as i32;
         }
+        p_in = pt as *const u8;
+        p_len = (pt_len as usize).min(496);
     }
 
-    if out_len == 0 {
-        let n = handle_command(cmd_id, p_in, p_len, rp, 64);
-        if n > 0 {
-            if enc {
-                let mut ct_len: u16 = 0;
-                let ct = stock!(
-                    symbols::WEWEAR_ENCRYPT,
-                    fn(*mut u16, *const u8, u16, *const u8) -> *mut u8
-                )(
-                    &mut ct_len,
-                    rp,
-                    n as u16,
-                    symbols::WEWEAR_SESSION_KEY as *const u8,
-                );
-                if !ct.is_null() {
-                    out_ptr = ct as *const u8;
-                    out_len = ct_len as usize;
-                }
-            } else {
-                out_len = n;
-            }
-        }
+    let n = handle_command(cmd_id, p_in, p_len, out, cap.min(64));
+    if n == 0 || !enc {
+        return n as i32;
     }
 
-    if out_len > 0 {
-        send_reply(frame, cmd_id, out_ptr, out_len);
+    let mut ct_len: u16 = 0;
+    let ct = stock!(
+        symbols::WEWEAR_ENCRYPT,
+        fn(*mut u16, *const u8, u16, *const u8) -> *mut u8
+    )(
+        &mut ct_len,
+        out,
+        n as u16,
+        symbols::WEWEAR_SESSION_KEY as *const u8,
+    );
+    if ct.is_null() {
+        return 0;
     }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn wp1_ble_handle(
-    cmd_id: u16,
-    payload: *const u8,
-    len: u32,
-    out: *mut u8,
-    out_cap: u32,
-) -> i32 {
-    handle_command(cmd_id, payload, len as usize, out, (out_cap as usize).min(64)) as i32
+    let out_n = (ct_len as usize).min(cap);
+    memcpy(out, ct as *const u8, out_n);
+    out_n as i32
 }
 
 #[inline(never)]
@@ -155,8 +163,13 @@ fn handle_command(cmd_id: u16, p: *const u8, len: usize, out: *mut u8, out_cap: 
             }
         }
         CMD_OPEN => {
+            let vid = if len >= 2 {
+                unsafe { core::ptr::read_unaligned(p as *const u16) }
+            } else {
+                symbols::CUSTOM_VIEW_ID
+            };
             let _ = stock!(symbols::VIEW_STACK_PUSH_VIEW, fn(u16, *const c_void) -> i32)(
-                symbols::CUSTOM_VIEW_ID,
+                vid,
                 core::ptr::null(),
             );
             0
@@ -175,14 +188,11 @@ fn handle_command(cmd_id: u16, p: *const u8, len: usize, out: *mut u8, out_cap: 
             return 0;
         }
     };
-    write_status(out, out_cap, status)
+    write_status(out, status)
 }
 
 #[inline(never)]
-fn write_status(out: *mut u8, out_cap: usize, status: i8) -> usize {
-    if out_cap < 4 {
-        return 0;
-    }
+fn write_status(out: *mut u8, status: i8) -> usize {
     unsafe { core::ptr::write_unaligned(out as *mut u32, 0x0031_5057u32 | ((status as u8 as u32) << 24)) };
     4
 }
@@ -281,38 +291,31 @@ fn cmd_delete(p: *const u8, len: usize) -> i8 {
 
 fn cmd_msg(p: *const u8, len: usize, out: *mut u8, out_cap: usize) -> usize {
     if len == 0 {
-        return write_status(out, out_cap, -22);
+        return write_status(out, -22);
     }
     let hk = crate::hooks();
     match unsafe { *p } {
         0x01 => {
             let mlen = len - 1;
             if mlen > MAX_CHUNK {
-                return write_status(out, out_cap, -22);
+                return write_status(out, -22);
             }
-            if mlen > 0 {
-                memcpy(hk.inbox.as_mut_ptr(), unsafe { p.add(1) }, mlen);
-            }
+            memcpy(hk.inbox.as_mut_ptr(), unsafe { p.add(1) }, mlen);
             hk.inbox_len = mlen as u16;
-            write_status(out, out_cap, 0)
+            write_status(out, 0)
         }
         0x02 => {
-            if out_cap < 4 {
-                return 0;
-            }
             unsafe { core::ptr::write_unaligned(out as *mut u32, 0x4D31_5057) };
             let avail = (hk.outbox_len as usize).min(out_cap - 4).min(60);
-            if avail > 0 {
-                memcpy(unsafe { out.add(4) }, hk.outbox.as_ptr(), avail);
-            }
+            memcpy(unsafe { out.add(4) }, hk.outbox.as_ptr(), avail);
             4 + avail
         }
         0x03 => {
             hk.inbox_len = 0;
             hk.outbox_len = 0;
-            write_status(out, out_cap, 0)
+            write_status(out, 0)
         }
-        _ => write_status(out, out_cap, -22),
+        _ => write_status(out, -22),
     }
 }
 
@@ -333,23 +336,4 @@ fn target_path(slot: u8, buf: *mut u8) -> *const u8 {
     } else {
         core::ptr::null()
     }
-}
-
-#[inline(never)]
-fn send_reply(req_frame: *const u8, cmd_id: u16, body: *const u8, body_len: usize) {
-    let mut pkt = core::mem::MaybeUninit::<[u8; 11 + 80]>::uninit();
-    let n = body_len.min(80);
-    let pp = pkt.as_mut_ptr() as *mut u8;
-    unsafe {
-        *pp = 0xF5;
-        core::ptr::write_unaligned(pp.add(1) as *mut u16, (n as u16).to_be());
-        core::ptr::write_unaligned(pp.add(3) as *mut u16, 0xFFFF);
-        let w5 = core::ptr::read_unaligned(req_frame.add(5) as *const u16);
-        let w7 = core::ptr::read_unaligned(req_frame.add(7) as *const u16);
-        core::ptr::write_unaligned(pp.add(5) as *mut u16, w5.to_be());
-        core::ptr::write_unaligned(pp.add(7) as *mut u16, w7.to_be());
-        core::ptr::write_unaligned(pp.add(9) as *mut u16, cmd_id.to_be());
-    }
-    memcpy(unsafe { pp.add(11) }, body, n);
-    let _ = stock!(symbols::BLE_SEND_DATA, fn(*const u8, u32) -> i32)(pp, (11 + n) as u32);
 }

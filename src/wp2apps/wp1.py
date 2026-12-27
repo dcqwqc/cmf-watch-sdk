@@ -389,6 +389,7 @@ def audit_aota_wp1(ota_bytes: bytes, stock_ota: bytes) -> dict[str, object]:
                 allowed_offsets.update(range(off, off + 4))
             for va in (
                 firmware.WP1_BOOT_CALL,
+                firmware.WP1_MSG_CALL,
                 firmware.WP1_KEY_CALL,
                 firmware.WP1_KEY_CB_LIT,
                 firmware.WP1_KEY_WL_SLOT,
@@ -544,6 +545,7 @@ class Wp1BleClient:
         self._seq = 0
         self._session_key: bytes | None = None
         self._encrypt_cmd: bool = False
+        self._info_probed: bool = False
 
     async def attach(self) -> None:
         import asyncio
@@ -584,13 +586,17 @@ class Wp1BleClient:
     async def _request(self, cmd_id: int, payload: bytes = b"", timeout: float = 6.0) -> bytes:
         import asyncio
         assert self.replies is not None
+        if cmd_id != CMD_INFO and not self._info_probed and self._session_key is not None:
+            await self.info()
         self._seq = (self._seq + 1) & 0x7FFF or 1
         use_aes = self._encrypt_cmd and cmd_id != CMD_INFO
         wire_payload = payload
         if use_aes:
             if self._session_key is None:
                 raise PermissionError("WP1 v4 stub requires authenticate(K1) before sending encrypted commands")
-            wire_payload = link.encrypt(self._session_key, payload)
+            if not wire_payload:
+                raise ValueError(f"WP1 v4 K1-AES command {cmd_id:#x} requires non-empty payload")
+            wire_payload = link.encrypt(self._session_key, wire_payload)
         pkt = frame_wp1(cmd_id, wire_payload, seq=self._seq)
         await self.gatt.write(link.CMD_W, pkt, response=False)
         async with asyncio.timeout(timeout):
@@ -625,6 +631,7 @@ class Wp1BleClient:
 
     async def info(self) -> Wp1Info:
         info = parse_info(await self._request(CMD_INFO))
+        self._info_probed = True
         self._encrypt_cmd = info.abi_major == 1 and info.abi_minor >= 2 and info.auth_required
         return info
 
@@ -658,8 +665,8 @@ class Wp1BleClient:
             raise ValueError("strength must be 0..255")
         parse_status(await self._request(CMD_MOTOR, bytes([strength, pattern & 0xFF])))
 
-    async def open_apps(self) -> None:
-        parse_status(await self._request(CMD_OPEN))
+    async def open_apps(self, view_id: int = firmware.WP1_VIEW_ID) -> None:
+        parse_status(await self._request(CMD_OPEN, struct.pack("<H", view_id)))
 
     async def send_msg(self, text: str) -> None:
         await self.send_raw(text.encode("utf-8"))

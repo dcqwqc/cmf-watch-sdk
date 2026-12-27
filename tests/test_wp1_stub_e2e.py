@@ -40,7 +40,7 @@ import unittest
 
 from PIL import Image
 
-from wp2apps import firmware as fw, wp1
+from wp2apps import firmware as fw, link, wp1
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_UTILS = ROOT.parent / "cmf-watch-utils"
@@ -487,9 +487,10 @@ class Wp1StubE2eTest(unittest.TestCase):
         stub = self.stub_bin.read_bytes()
         unpacked = fw.WP1_STUB_HEADER_V4.unpack_from(stub)
         ble_default_va, ble_handle_va = unpacked[11], unpacked[12]
-        boot_hook_va, key_hook_va, hooks_addr = unpacked[13], unpacked[14], unpacked[15]
+        boot_hook_va, key_hook_va, hooks_addr, msg_hook_va = unpacked[13], unpacked[14], unpacked[15], unpacked[16]
         expected_ble_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_BLE_CALL, ble_default_va & ~1))[0]
         expected_boot_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_BOOT_CALL, boot_hook_va & ~1))[0]
+        expected_msg_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_MSG_CALL, msg_hook_va & ~1))[0]
         expected_key_bl = struct.unpack("<I", fw.thumb_bl(fw.WP1_KEY_CALL, key_hook_va & ~1))[0]
 
         with tempfile.TemporaryDirectory(prefix="wp1-ble-chan-") as td:
@@ -516,7 +517,7 @@ class Wp1StubE2eTest(unittest.TestCase):
                         "set $r1 = $inbuf",
                         f"set $r2 = {len(payload_bytes)}",
                         "set $r3 = $outbuf",
-                        "set *(unsigned int *)$sp = 64",
+                        "set *(unsigned int *)$sp = 80",
                         "set $lr = $spin | 1",
                         f"set $pc = {ble_handle_va & ~1:#x}",
                         "set $xpsr = $xpsr | 0x01000000",
@@ -529,9 +530,13 @@ class Wp1StubE2eTest(unittest.TestCase):
 
                 push_payload = bytes([1, 3]) + struct.pack("<I", 0) + b"WP1_BLE_PUSH"
                 msg_payload = b"\x01HELLO"
+                skey = bytes(range(1, 17))
+                aes_msg_ct = link.encrypt(skey, b"\x01SECRET!")
+                set_skey_cmds = [f"set *(unsigned char *)(0x1800d147 + {i}) = {b:#x}" for i, b in enumerate(skey)]
                 gdb_cmds = [
                     f"x/1wx {fw.WP1_BLE_CALL:#x}",
                     f"x/1wx {fw.WP1_BOOT_CALL:#x}",
+                    f"x/1wx {fw.WP1_MSG_CALL:#x}",
                     f"x/1wx {fw.WP1_KEY_CALL:#x}",
                     f"tbreak *{WP1_OS_MUTEX_LOCK:#x}",
                     "continue",
@@ -539,20 +544,25 @@ class Wp1StubE2eTest(unittest.TestCase):
                     *(f"set $saved_{r} = ${r}" for r in regs),
                     "set $spin = ((unsigned)$sp - 32) & ~3",
                     "set *(unsigned short *)$spin = 0xe7fe",
-                    "set $inbuf = ((unsigned)$sp - 128) & ~3",
-                    "set $outbuf = ((unsigned)$sp - 224) & ~3",
-                    "set $sp = ((unsigned)$sp - 256) & ~7",
+                    "set $inbuf = ((unsigned)$sp - 160) & ~3",
+                    "set $outbuf = ((unsigned)$sp - 272) & ~3",
+                    "set $sp = ((unsigned)$sp - 304) & ~7",
                     *call_ble("INFO1", 0x90A0, b""),
                     *call_ble("PUSH1", 0x90A1, push_payload),
                     *call_ble("INFO2", 0x90A0, b""),
                     *call_ble("DEL1", 0x90A2, bytes([1])),
                     *call_ble("INFO3", 0x90A0, b""),
                     *call_ble("MSG1", 0x90A5, msg_payload),
-                    f'printf "SRAM_INBOX_LEN=%u\\n", *(unsigned short *)({hooks_addr:#x} + 26)',
+                    f'printf "SRAM_INBOX_LEN=%u\\n", *(unsigned short *)({hooks_addr:#x} + 30)',
                     *call_ble("MOT1", 0x90A3, bytes([200, 0])),
-                    # Write a non-zero paired K1 key at 0x180D84BC -> confirm CMD_INFO flips auth_required bit (W3 bit 16 = 1)
+                    # Live K1-AES verification on Cortex-M4: pair K1 + set session key, reject plaintext (-13),
+                    # then accept stock ROM AES-128-CBC encrypted CMD_MSG and return AES-encrypted "WP1\x00"!
                     "set *(unsigned int *)0x180d84bc = 0x11223344",
+                    *set_skey_cmds,
                     *call_ble("INFO_PAIRED", 0x90A0, b""),
+                    *call_ble("PLAIN_REJECT", 0x90A5, b"\x01BAD"),
+                    *call_ble("AES_MSG", 0x90A5, aes_msg_ct),
+                    f'printf "SRAM_INBOX_LEN_AES=%u\\n", *(unsigned short *)({hooks_addr:#x} + 30)',
                     "set *(unsigned int *)0x180d84bc = 0",
                     *(f"set ${r} = $saved_{r}" for r in regs),
                 ]
@@ -563,6 +573,7 @@ class Wp1StubE2eTest(unittest.TestCase):
                 # Verify patched bl instructions + live W1HK SRAM table initialized by wp1_boot_hook!
                 self.assertIn(f"0x{expected_ble_bl:08x}", gdb_out.lower(), f"BLE_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn(f"0x{expected_boot_bl:08x}", gdb_out.lower(), f"BOOT_CALL bl mismatch:\n{gdb_out}")
+                self.assertIn(f"0x{expected_msg_bl:08x}", gdb_out.lower(), f"MSG_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn(f"0x{expected_key_bl:08x}", gdb_out.lower(), f"KEY_CALL bl mismatch:\n{gdb_out}")
                 self.assertIn("W1HK_MAGIC=0x4b483157", gdb_out, f"W1HK SRAM table not initialized at boot:\n{gdb_out}")
 
@@ -586,8 +597,16 @@ class Wp1StubE2eTest(unittest.TestCase):
                 self.assertIn("MSG1_W0=0x00315057", gdb_out)
                 self.assertIn("SRAM_INBOX_LEN=5", gdb_out)
 
-                # Verify paired K1 flips auth_required bit (W3 bit 16 = 1 -> 0x00010001)
+                # Verify paired K1 flips auth_required bit, rejects plaintext (-13 = 0xF3), and round-trips K1-AES!
                 self.assertIn("W3=0x00010001", gdb_out.split("INFO_PAIRED_W0=")[1].splitlines()[0])
+                self.assertIn("PLAIN_REJECT_RC=4", gdb_out)
+                self.assertIn("PLAIN_REJECT_W0=0xf3315057", gdb_out)
+                self.assertIn("AES_MSG_RC=16", gdb_out)
+                self.assertIn("SRAM_INBOX_LEN_AES=7", gdb_out)
+                aes_line = gdb_out.split("AES_MSG_W0=")[1].splitlines()[0]
+                aes_words = [int(tok.split("=")[-1], 16) for tok in aes_line.split()]
+                aes_reply_ct = struct.pack("<4I", *aes_words)
+                self.assertEqual(link.decrypt(skey, aes_reply_ct), b"WP1\x00")
 
                 # Verify MOT1 succeeded and triggered motor.log!
                 self.assertIn("MOT1_RC=4", gdb_out)

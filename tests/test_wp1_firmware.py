@@ -184,7 +184,7 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
             for rec_va, _ in fw.WP1_SURFACE_VIEWS:
                 off = (rec_va - fw.APP_VBASE) + 4
                 allowed.update(range(off, off + 4))
-            for va in (fw.WP1_BOOT_CALL, fw.WP1_KEY_CALL, fw.WP1_KEY_CB_LIT, fw.WP1_KEY_WL_SLOT):
+            for va in (fw.WP1_BOOT_CALL, fw.WP1_MSG_CALL, fw.WP1_KEY_CALL, fw.WP1_KEY_CB_LIT, fw.WP1_KEY_WL_SLOT):
                 off = va - fw.APP_VBASE
                 allowed.update(range(off, off + 4))
         else:
@@ -204,6 +204,7 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
             for rec_va, _ in fw.WP1_SURFACE_VIEWS:
                 self.assertEqual(struct.unpack_from("<I", patched, (rec_va - fw.APP_VBASE) + 4)[0], unpacked[10])
             self.assertEqual(patched[fw.WP1_BOOT_CALL - fw.APP_VBASE:fw.WP1_BOOT_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_BOOT_CALL, unpacked[13] & ~1))
+            self.assertEqual(patched[fw.WP1_MSG_CALL - fw.APP_VBASE:fw.WP1_MSG_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_MSG_CALL, unpacked[16] & ~1))
             self.assertEqual(patched[fw.WP1_KEY_CALL - fw.APP_VBASE:fw.WP1_KEY_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_KEY_CALL, unpacked[14] & ~1))
             self.assertEqual(struct.unpack_from("<I", patched, fw.WP1_KEY_CB_LIT - fw.APP_VBASE)[0], unpacked[14])
             self.assertEqual(patched[fw.WP1_KEY_WL_SLOT - fw.APP_VBASE:fw.WP1_KEY_WL_SLOT - fw.APP_VBASE + 4], fw.WP1_NEW_KEY_WL_PAIR)

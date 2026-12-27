@@ -237,6 +237,7 @@ WP1_SURFACE_VIEWS = (
     (0x10037B10, 0x1007F171),  # 0x0022 aod_clock
 )
 WP1_BOOT_CALL, WP1_STOCK_VIEW_STACK_INIT = 0x10049186, 0x10110968
+WP1_MSG_CALL, WP1_STOCK_RECEIVE_MSG = 0x10049216, 0x1013DDA8
 WP1_KEY_CALL, WP1_KEY_CB_LIT, WP1_STOCK_KEY_HANDLE = 0x100493FA, 0x10049414, 0x10048D59
 # Key-forwarding whitelist (0x101593D2): replace 2 dead regulatory-info slots (0x007D reguinfo, 0x007E lawinfo)
 # with 0x0012 (applist_view) and 0x00F0 (wp1_app_view) so RAM apps receive MSG_VIEW_KEY on side-button press.
@@ -250,8 +251,8 @@ WP1_STUB_HEADER = struct.Struct("<4sIHHHHIIII")
 WP1_STUB_HEADER_V2 = struct.Struct("<4sIHHHHIIIII")
 # version 3 adds ble_default (replaces bl at WP1_BLE_CALL) and ble_handle (direct command handler).
 WP1_STUB_HEADER_V3 = struct.Struct("<4sIHHHHIIIIIII")
-# version 4 ("never flash again"): adds boot_hook, key_hook, hooks_addr; applist_proc becomes unified surface_proc.
-WP1_STUB_HEADER_V4 = struct.Struct("<4sIHHHHIIIIIIIIII")
+# version 4 ("never flash again"): adds boot_hook, key_hook, hooks_addr, msg_hook; applist_proc is surface_proc.
+WP1_STUB_HEADER_V4 = struct.Struct("<4sIHHHHIIIIIIIIIII")
 WP1_HEADERS = {1: WP1_STUB_HEADER, 2: WP1_STUB_HEADER_V2, 3: WP1_STUB_HEADER_V3, 4: WP1_STUB_HEADER_V4}
 # list style descriptor +0xC: its layout; the same slot of the waterfall style ("Grid View", 0x101EB184)
 APPLIST_LAYOUT = 0x101EB160
@@ -831,13 +832,13 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
         raise ValueError(f"wp1 stub takes {len(stub):#x} bytes; cave limit is {WP1_STUB_MAX:#x}")
     applist_proc = WP1_STUB_HEADER_V2.unpack_from(stub)[10] if version >= 2 else 0
     ble_default, ble_handle = WP1_STUB_HEADER_V3.unpack_from(stub)[11:13] if version >= 3 else (0, 0)
-    boot_hook, key_hook, hooks_addr = WP1_STUB_HEADER_V4.unpack_from(stub)[13:16] if version >= 4 else (0, 0, 0)
+    boot_hook, key_hook, hooks_addr, msg_hook = WP1_STUB_HEADER_V4.unpack_from(stub)[13:17] if version >= 4 else (0, 0, 0, 0)
     base = APP_VBASE + WP1_STUB_OFFSET
     code_ptrs = (
         [view_proc, read_accel, set_hr]
         + ([applist_proc] if applist_proc else [])
         + ([ble_default, ble_handle] if version >= 3 else [])
-        + ([boot_hook, key_hook] if version >= 4 else [])
+        + ([boot_hook, key_hook, msg_hook] if version >= 4 else [])
     )
     if not all(p & 1 and base <= (p & ~1) < base + len(stub) for p in code_ptrs):
         raise ValueError("bad wp1 stub header: code pointer outside stub")
@@ -855,6 +856,7 @@ def add_stub_wp1(out: bytearray, stub: bytes) -> None:
         for rec_va, stock_proc in WP1_SURFACE_VIEWS:
             put(out, rec_va + 4, struct.pack("<I", stock_proc), struct.pack("<I", applist_proc))
         put(out, WP1_BOOT_CALL, thumb_bl(WP1_BOOT_CALL, WP1_STOCK_VIEW_STACK_INIT), thumb_bl(WP1_BOOT_CALL, boot_hook & ~1))
+        put(out, WP1_MSG_CALL, thumb_bl(WP1_MSG_CALL, WP1_STOCK_RECEIVE_MSG), thumb_bl(WP1_MSG_CALL, msg_hook & ~1))
         put(out, WP1_KEY_CALL, thumb_bl(WP1_KEY_CALL, WP1_STOCK_KEY_HANDLE & ~1), thumb_bl(WP1_KEY_CALL, key_hook & ~1))
         put(out, WP1_KEY_CB_LIT, struct.pack("<I", WP1_STOCK_KEY_HANDLE), struct.pack("<I", key_hook))
         put(out, WP1_KEY_WL_SLOT, WP1_STOCK_KEY_WL_PAIR, WP1_NEW_KEY_WL_PAIR)

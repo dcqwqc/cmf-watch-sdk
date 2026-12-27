@@ -115,7 +115,7 @@ class Wp1AotaPackagingAndAuditTest(unittest.TestCase):
         self.assertEqual(audit["total_bytes"], len(self.stock_ota))
         self.assertEqual(audit["temp_size"], 0x1A4200)
         self.assertEqual(audit["app_size"], 0x19B880)
-        self.assertLessEqual(audit["changed_stock_bytes"], 32)
+        self.assertLessEqual(audit["changed_stock_bytes"], 84)
         self.assertGreater(audit["changed_stock_bytes"], 0)
         self.assertEqual(audit["agps_bytes"], 1242696)
         self.assertIn("ota_view", audit["critical_views_intact"])
