@@ -167,3 +167,18 @@ WP1 has a **single physical side button** (`onoffkey`, no rotary crown) and capa
 | `ADC_0` / `DAC_0` | `0x10149D20` / `0x10149D00` | `0x100B0241` / `0x100AE671` | `0x10154314` / `0x10154308` | 32 kHz mono mic ADC / speaker DAC |
 | `BTC` | `0x10149D40` | `0x101334C3` | `0x1015409C` | Bluetooth controller |
 | `gps` (`ag3352`) | `0x10149EC0` | `0x1009F18D` | `0x101536D4` | UART2 (`0x40040000`, IRQ 24) |
+
+## 10. `wp1-stub` v4 ("Never Flash Again" Hypervisor & Security Hardening)
+
+Fits strictly inside the `0x10000340..0x10001000` (`0xCC0` / `3,264 B`) `0xFF` alignment cave (`3,250 B` / `0xCB2`, zero `.data`/`.bss`, zero hardcoded flash UI), keeping `app.bin` (`0x19B880`) and `TEMP.bin` (`0x1A4200`) exact stock size with only `60` allowlisted stock hook bytes outside the cave.
+
+| Hook / Control Block | Address | Purpose & Safety Invariant |
+|---|---|---|
+| `W1HK` SRAM hook table | `0x183F0C40` | Magic `0x4B483157`, ABI v4: `on_view`, `on_key`, `on_ble`, `on_msg`, `core_block`, `safe_mode`, `applist_ram`, plus `512 B` zero-flash-wear SRAM BLE inbox/outbox (`0x183F0C64..0x183F0E64`) |
+| `wp1_boot_hook` (`bl` site) | `0x10049186` | Replaces `view_stack_init` call in `launcher_main`; initializes `W1HK`, loads `/NOR:/WP1CORE.BIN` into `ui_mem` `RES` with `MEM_DCACHE_CLEAN` (`0x10132173`) + `MEM_DCACHE_SYNC` (`0x100A2FE5`) + `dsb/isb`, leaving `/NOR:/WP1CORE.FLG` armed until RAM disarms it |
+| `wp1_msg_hook` (`bl` site) | `0x10049216` | Replaces `receive_msg` in `launcher_main` for `on_msg` (sleep/wake/AOD/notifications/charge/settings); hardwires `msg 4` (exit/OTA), `msg 7` (key), and `msg 43/44` (pairing) untouchable and invokes `msg.callback` on suppression |
+| `wp1_key_hook` (`bl` + lit) | `0x100493FA` / `0x10049414` | Global side-button hook (`on_key`); hardwires long-press power (`0x00200001`), 6 s emergency hold (`0x00400001`), and all 9 critical recovery/OTA/power views (`0x0F`, `0x1C`, `0x1D`, `0x1E`, `0x2F`, `0x31`, `0x72`, `0x73`, `0x8A`) straight to stock |
+| `wp1_surface_proc` (10 views) | `WP1_SURFACE_VIEWS` | Routes Clock, Main, Applist (`0x0012` → `/NOR:/WP1LOAD.BIN` under `/NOR:/WP1BOOT.FLG` Crash Guard), Activity, Weather, Heart, Sleep, Messages, Call, and AOD through `on_view`, with clean stock `applist_view` fallback + `pop_view()` Safe-Mode exit |
+| `wp1_ble_default` / `wp1_ble_handle` | `0x1008D268` | ABI `1.2` (`0x90A0..=0x90FF`): requires `K1 != 0` (`0x180D84BC`) + `SESSION_KEY != 0` (`0x1800D147`) + stock ROM AES-128-CBC (`0x1008980D`/`0x10089749`); scrubs plaintext `CMD_INFO` when paired; gives `W1HK.on_ble` first refusal (keeping `SLOT_SAFE_MODE` hardwired) |
+| `AT GETSECRET` / `AT SETSECRET` | `0x100D41A4` / `0x100D40C6` | Both branches patched to Thumb `nop` (`0xBF00`) so nearby BLE clients cannot read or overwrite NVRAM `APP_SECRET` (`0x1016C6B0`) |
+

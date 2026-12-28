@@ -68,12 +68,17 @@ def _wp1_address() -> str:
 
 
 def _wp1_key() -> bytes:
-    """K1 of the pairing, from the gitignored state file (cmf-watch-utils' `tools/extract_k1.sh`). Never printed."""
-    for root in (paths.ROOT, paths.ROOT.parent / "cmf-watch-utils"):
-        state = root / "tools/.watch_state.json"
+    """K1 of the pairing, from gitignored state or ~/.config/{openform,wp2apps}/wp1-k1.json. Never printed."""
+    candidates = (
+        paths.ROOT / "tools/.watch_state.json",
+        paths.ROOT.parent / "cmf-watch-utils/tools/.watch_state.json",
+        Path("~/.config/openform/wp1-k1.json").expanduser(),
+        Path("~/.config/wp2apps/wp1-k1.json").expanduser(),
+    )
+    for state in candidates:
         if state.is_file():
             return bytes.fromhex(json.loads(state.read_text())["authkey"])
-    raise ValueError("no tools/.watch_state.json with the pairing's K1: the watch would hang up after 17 s")
+    raise ValueError("no WP1 K1 found in tools/.watch_state.json or ~/.config/{openform,wp2apps}/wp1-k1.json")
 
 
 def _wp1_stock_ota_path(override: Path | None = None) -> Path:
