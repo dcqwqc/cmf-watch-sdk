@@ -61,7 +61,7 @@ from its handle, so the call returned an error although closing the file still s
 which hid it. The core and the drawer do not: uploads answered `-5`, and `store_save` could tell an app that saving had
 failed. OpenForm sends and accepts nothing when it cannot save its counters.
 
-`wp1-stub` v4 on the watch still has the old address. It is harmless there and no reason to flash.
+`wp1-stub` v4 on the watch still has the old address. See [wp1-next-flash.md](wp1-next-flash.md).
 
 ## Commands on `0x90A5`
 
