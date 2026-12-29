@@ -14,10 +14,10 @@
   "role": "micro-surface-client",
   "access": "hosted",
   "code": {
-    "repository": null,
-    "commit": null,
-    "licence": null,
-    "note": "The port exists only as a local branch. Publishing it needs the owner."
+    "repository": "https://github.com/dcqwqc/cmf-watch-sdk",
+    "commit": "openform-cards",
+    "licence": "MIT",
+    "note": "Layer 0 (wp1-stub v4, tag wp1-stub-v4) and Layer 1 (wp1-core + ABI 1.5 wp1-loader + openform-cards, tag wp1-layer1-ready)."
   },
   "maintainer": "dcqwqc",
   "capabilities": {
@@ -74,45 +74,46 @@
       "control": "unavailable"
     },
     "watch_face": {
-      "control": "unavailable"
+      "control": "shared",
+      "evidence": "simulated"
     },
     "notifications": {
       "control": "unavailable"
     },
     "wake_up": {
-      "control": "unavailable"
+      "control": "shared",
+      "evidence": "simulated"
     }
   },
   "steps": [
     {
       "kind": "firmware",
-      "does": "Adds a small doorway to the original firmware.",
-      "undo": "A restore image with the original firmware exists and was checked without a watch.",
+      "does": "Installs wp1-stub v4 (ABI 1.2) in the 0x10000340 cave: K1-AES authenticated BLE commands (0x90A1..=0x90FF), scrubbed plaintext CMD_INFO, AT GETSECRET/SETSECRET disabled, and W1HK SRAM hook table + mailbox.",
+      "undo": "A 100% unmodified stock 11.0.0.57 restore image (fw-wp1-revert-stock.bin, ver=0x100ff) exists and passed anti-brick audit.",
       "undo_tried": false,
-      "risk": "A failed or interrupted update can leave the watch unusable. The watch is sealed."
+      "risk": "A failed or interrupted AOTA flash can leave the sealed watch unusable. Never needed again once v4 is installed."
     },
     {
       "kind": "loader",
-      "does": "Adds the loader that starts apps and opens OpenForm by itself.",
-      "undo": "Delete the loader file over Bluetooth, or install the earlier loader again.",
+      "does": "Installs ABI 1.5 wp1-loader (slot L) with W1HK SRAM mailbox + OpenForm autostart, and wp1-core (slot C, 0x187FF000) for boot-to-OpenForm and sleep/wake retention.",
+      "undo": "Delete slot C and/or slot L over K1-AES BLE, or trip Crash Guard to return cleanly to stock.",
       "undo_tried": false,
-      "risk": "If the loader fails to start, the watch shows a fallback screen and its original functions stay."
+      "risk": "If wp1-core or wp1-loader fails before settling (10 s), Crash Guard drops cleanly back to stock (safe_mode = 1)."
     },
     {
       "kind": "app",
-      "does": "Installs the OpenForm app in an app slot.",
-      "undo": "Unpair, then delete the app over Bluetooth.",
+      "does": "Installs the OpenForm Blank Canvas (openform.wp2app) into slot 0 over K1-AES BLE.",
+      "undo": "Unpair, then delete slot 0 over K1-AES BLE.",
       "undo_tried": false,
-      "risk": "A crash closes the app. Deleting without unpairing leaves the link keys on the watch."
+      "risk": "A crash closes the app and falls back to the loader list. Deleting without unpairing leaves the link keys on the watch."
     }
   ],
   "leave": "Press the side button twice quickly.",
   "limits": [
-    "This version of the app has only run in a simulator. An earlier demo showed cards on the real watch.",
-    "Someone nearby can still install or replace apps on the watch without asking, and a replaced app can read the link keys.",
+    "wp1-stub v4 (K1-AES + scrubbed INFO + AT GETSECRET disabled) and openform-cards C3 ALIVE are verified on physical D395 (11.0.0.57); openform-pair.py measure (DWT_CYCCNT touch entropy) and OFW1 QR pairing still need an awake-screen physical run.",
     "A single press leaves only when no Bluetooth host is connected, and the maker's phone app counts as one.",
-    "Nothing checks the firmware version before installing. The version the app reports is the one the loader was built for.",
-    "The watch face, waking up, notifications and the button outside the app belong to the original firmware."
+    "LVGL's 100 ms on_tick loop pauses while the display is in early_suspend; wake the watch screen before running measure or pair.",
+    "Nothing checks the firmware version before installing. The version the app reports is the one the loader was built for."
   ],
   "confirmations": []
 }

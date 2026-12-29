@@ -96,6 +96,7 @@ const STOCK_SHORTCUTS: [(&[u8], u16); 7] = [
 const MAX_DRAWER_ROWS: usize = WP1_APP_SLOTS + STOCK_SHORTCUTS.len();
 
 /// Shared SRAM hook & zero-flash-wear BLE mailbox table exposed by `wp1-stub` v4 at `0x183F0C40`.
+#[cfg(not(test))]
 const W1HK_MAGIC: u32 = 0x4B48_3157;
 
 #[repr(C)]

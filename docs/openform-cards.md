@@ -2,17 +2,20 @@
 
 The app draws what OpenForm sends and nothing of its own design. This page is what an adapter needs to talk to it.
 
-State: built for the watch and tested on a computer. **This version has never run on the watch or in a firmware
-emulator.**
+State: `wp1-stub` v4 (`ABI 1.2`, K1-AES authenticated `0x90A1..=0x90FF`, `AT GETSECRET`/`SETSECRET` disabled),
+`wp1-core` (`slot C`, `0x187FF000`), `wp1-loader` (`slot L`, ABI 1.5 + `W1HK` SRAM mailbox), and `openform-cards`
+(`slot 0`, `DEMCR`/`DWT_CYCCNT` enabled) are deployed on physical `D395` (`11.0.0.57`) with live `C3 ALIVE` verified.
+`openform-pair.py measure` and `OFW1:` QR pairing still require an awake-screen physical run.
 
 | Part | Where |
 |---|---|
-| Watch app | `fw/openform-cards` |
-| Loader that starts it | `fw/wp1-loader` (ABI 1.5) |
+| Boot core (`slot C`, `0x187FF000`) | `fw/wp1-core` |
+| Watch app (`slot 0`) | `fw/openform-cards` |
+| Loader (`slot L`, ABI 1.5 + `W1HK`) | `fw/wp1-loader` |
 | Host end of the link | `src/wp2apps/wp1_link.py` |
 | Pair and unpair | `scripts/openform-pair.py` |
 | Simulator | `src/wp2apps/wp1_cards.py` |
-| Build both packages | `scripts/build-openform` |
+| Build all 3 packages | `scripts/build-openform` |
 
 ## Packets
 
@@ -99,15 +102,14 @@ The secret never crosses Bluetooth. Whoever sees the code within its two minutes
 computer does, can pair instead of you; your computer is then not accepted, so unpair on the watch and start again. The
 bridge signs the computer in but does not encrypt: it listens on the phone itself only, and what forwards that port
 (adb or SSH) has to protect it. There is no key exchange, so whoever later learns a secret can read recorded traffic of
-that pairing. The seal does not protect against someone nearby who uses the firmware's custom commands, which need no
-authentication: they can read battery, motion, heart rate and the list of installed apps (`0x90A0`), install or
-replace any app and the loader (`0x90A1`), delete them (`0x90A2`), buzz (`0x90A3`), open the app area (`0x90A4`) and
-overwrite or clear the mailbox (`0x90A5`). Whoever installs code can read the key file, decrypt recorded traffic (there
-is no forward secrecy), show false content, show a code of their
-own for you to scan, or leave a loader that does not start. While the watch is unpaired or shows a damaged state, anyone can put the pairing screen up (they cannot finish
-without seeing it), and while it is unpaired anyone can show content. Anyone can stop the link. Someone holding the watch can unpair it or read its flash.
-After any suspicion: remove the app and the loader, install both again and pair again. Closing this needs
-authenticated install commands, which is a firmware change.
+that pairing. On **`wp1-stub` v4 (`ABI 1.2`)**, the unauthenticated custom-command gap is closed in flash: `AT GETSECRET` and
+`AT SETSECRET` are NOP'd, plaintext `0x90A0` (`CMD_INFO`) scrubs telemetry while paired, and `0x90A1..=0x90FF`
+(install, delete, buzz, open, and `0x90A5` SRAM mailbox) require the live K1-derived AES-128-CBC session key (`-13 EACCES`
+otherwise). On older v3 stubs without authentication, anyone nearby could replace apps or read keys; upgrading to v4
+eliminates that attack surface. While the watch is unpaired or shows a damaged state, an authenticated host can put the
+pairing screen up (it cannot finish without seeing the code on screen). Someone physically holding the watch can still
+unpair it or read its flash. After any suspicion: unpair, reinstall `slot C`, `slot L`, and `slot 0` over K1-AES, and
+pair again.
 
 ## Pairing
 

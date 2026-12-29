@@ -65,8 +65,11 @@ const FS_OPEN: u32 = api::FS_OPEN;
 const FS_CLOSE: u32 = api::FS_CLOSE;
 const FS_READ: u32 = api::FS_READ;
 const FS_UNLINK: u32 = api::FS_UNLINK;
+#[cfg(not(test))]
 const UI_MEM_RES_FREE: u32 = api::UI_MEM_RES_FREE;
+#[cfg(not(test))]
 const MEM_DCACHE_CLEAN: u32 = api::MEM_DCACHE_CLEAN;
+#[cfg(not(test))]
 const MEM_DCACHE_SYNC: u32 = api::MEM_DCACHE_SYNC;
 const STOCK_CRC32: u32 = 0x1013_4269;
 
@@ -170,6 +173,7 @@ pub extern "C" fn core_main(hk: *mut Wp1Hooks) -> i32 {
     0
 }
 
+#[cfg(not(test))]
 extern "C" fn on_nothing(_timer: Obj) {}
 
 fn now_ms() -> u32 {

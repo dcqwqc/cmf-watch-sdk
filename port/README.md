@@ -53,10 +53,9 @@ start the list of apps is shown instead.
 
 ## Risks
 
-- Anyone in Bluetooth range can install, replace or delete apps and the loader, without a password. A replaced app can
-  read the link keys and show anything.
-- A wrong firmware write can end the watch.
-- A firmware update from the maker is expected to remove the doorway, and the loader is built for `11.0.0.57` only.
+- On `wp1-stub` v4 (`ABI 1.2`), `0x90A1..=0x90FF` require K1-AES authentication and `AT GETSECRET`/`SETSECRET` are disabled in flash; keep your K1 backup (`~/.config/openform/wp1-k1.json`, mode `0600`) private and never commit it.
+- A wrong firmware write can end the watch (never needed again once v4 is installed).
+- A firmware update from the maker is expected to remove the doorway, and the loader/core are built for `11.0.0.57` only.
 
 ## Known problems
 
