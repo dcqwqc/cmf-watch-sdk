@@ -23,6 +23,15 @@ codegen-units = 1
 [profile.release.package.wp1-stub]
 opt-level = "z"
 
+[profile.release.package.wp1-core]
+opt-level = "z"
+
+[profile.release.package.wp1-loader]
+opt-level = "z"
+
+[profile.release.package.openform-cards]
+opt-level = "z"
+
 [profile.host]
 inherits = "release"
 opt-level = 2

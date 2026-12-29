@@ -164,6 +164,11 @@ struct LoaderState {
     scr: Obj,
     launcher_root: Obj,
     icon_buf: *mut u8,
+    icon_timer: Obj,
+    icon_done: u8,
+    icon_total: u8,
+    icon_custom_count: u8,
+    icon_order: [u8; WP1_APP_SLOTS],
     app_root: Obj,
     app_block: *mut u8,
     app_entry: u32,
@@ -849,7 +854,11 @@ unsafe fn layout_loader(
         s.app_guard_tripped = 1;
     }
     let left = take_left_mark();
-    let slot = if crashed || left { None } else { autostart_slot(s) };
+    let slot = if crashed || left {
+        None
+    } else {
+        autostart_slot(s).filter(|&sl| view_id == 0x00F0 || has_slot_store(sl))
+    };
     if slot.is_none_or(|slot| !unsafe { launch_app_slot(s, slot, true) }) {
         build_launcher_ui(s);
     }
@@ -857,6 +866,13 @@ unsafe fn layout_loader(
     // Clear stub boot Crash Guard only after UI + BLE channel initialization has completed.
     clear_boot_guard();
     0
+}
+
+fn has_slot_store(slot: u8) -> bool {
+    let mut path = *b"/NOR:/WP1D00.DAT\0";
+    path[10] = b'0' + (slot / 10);
+    path[11] = b'0' + (slot % 10);
+    fs_exists(&path)
 }
 
 fn autostart_slot(s: &LoaderState) -> Option<u8> {
@@ -994,20 +1010,31 @@ fn scan_app_slots(s: &mut LoaderState) {
         if !ok {
             continue;
         }
-        if let Ok(hdr) = pkg::parse_header(&raw) {
-            if hdr.kind == KIND_APP
-                && hdr.abi == 1
-                && hdr.image_size > 0
-                && hdr.image_size <= api::WP1_APP_MAX_BYTES
-            {
-                s.slots[idx].present = true;
-                s.slots[idx].name = hdr.name;
-            }
+        let magic = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let abi = u16::from_le_bytes([raw[4], raw[5]]);
+        let kind = raw[6];
+        let image_size = u32::from_le_bytes([raw[0x24], raw[0x25], raw[0x26], raw[0x27]]);
+        let hdr_crc = u32::from_le_bytes([raw[0x34], raw[0x35], raw[0x36], raw[0x37]]);
+        if magic == 0x4132_5057
+            && kind == KIND_APP
+            && abi == 1
+            && image_size > 0
+            && image_size <= api::WP1_APP_MAX_BYTES
+            && fast_crc32(0, &raw[..0x34]) == hdr_crc
+        {
+            s.slots[idx].present = true;
+            s.slots[idx].name.copy_from_slice(&raw[8..32]);
         }
     }
 }
 
 fn free_launcher_ui(s: &mut LoaderState) {
+    if !s.icon_timer.is_null() {
+        api_timer_del(s.icon_timer);
+        s.icon_timer = null_mut();
+    }
+    s.icon_done = 0;
+    s.icon_total = 0;
     if !s.launcher_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
         s.launcher_root = null_mut();
@@ -1091,10 +1118,38 @@ fn build_launcher_ui(s: &mut LoaderState) {
             }
         }
     }
+    const INITIAL_VISIBLE_ICONS: usize = 5;
     let total = custom_count + STOCK_SHORTCUTS.len();
+    for i in 0..custom_count {
+        s.icon_order[i] = order[i] as u8;
+    }
+    s.icon_custom_count = custom_count as u8;
+    s.icon_total = total as u8;
+    s.icon_done = 0;
+
     if total > 0 {
         let bytes = (total * ICON_BYTES) as u32;
         s.icon_buf = res_alloc(bytes);
+        if !s.icon_buf.is_null() {
+            // Render the anti-aliased 104x104 circular backdrop ONCE into slot 0, then ROM-memcpy
+            // to slots 1..total-1. Only the first 5 visible icons draw glyphs before first paint;
+            // off-screen rows fill progressively in 25ms batches so the drawer opens instantly.
+            let first = unsafe { core::slice::from_raw_parts_mut(s.icon_buf as *mut u16, ICON_SZ * ICON_SZ) };
+            icons::fill_circle_backdrop(first);
+            for i in 1..total {
+                let dst = unsafe { s.icon_buf.add(i * ICON_BYTES) };
+                #[cfg(not(test))]
+                stock!(0x1013_271Bu32, fn(*mut u8, *const u8, usize) -> *mut u8)(
+                    dst,
+                    s.icon_buf as *const u8,
+                    ICON_BYTES,
+                );
+                #[cfg(test)]
+                unsafe {
+                    core::ptr::copy_nonoverlapping(s.icon_buf as *const u8, dst, ICON_BYTES);
+                }
+            }
+        }
     }
 
     // One continuous stock-exact vertical scrollable list:
@@ -1137,8 +1192,11 @@ fn build_launcher_ui(s: &mut LoaderState) {
 
         if !s.icon_buf.is_null() {
             let slot_ptr = unsafe { s.icon_buf.add(shown * ICON_BYTES) };
-            let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
-            icons::render_app_icon(name_slice, px);
+            if shown < INITIAL_VISIBLE_ICONS {
+                let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
+                icons::draw_app_glyph(name_slice, px);
+                s.icon_done = (shown + 1) as u8;
+            }
             s.icon_dscs[shown] = LvImgDsc {
                 header: 4u32 | ((ICON_SZ as u32) << 10) | ((ICON_SZ as u32) << 21),
                 data_size: ICON_BYTES as u32,
@@ -1185,9 +1243,15 @@ fn build_launcher_ui(s: &mut LoaderState) {
     }
 
     if !s.icon_buf.is_null() && count > 0 {
-        let total_bytes = (count * ICON_BYTES) as u32;
-        stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, total_bytes);
-        stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+        let initial = (s.icon_done as usize).min(count);
+        if initial > 0 {
+            let bytes = (initial * ICON_BYTES) as u32;
+            stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, bytes);
+            stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+        }
+        if initial < count {
+            s.icon_timer = api_timer_create(on_icon_batch, 25, st_ptr as Obj);
+        }
     }
 
     if count == 0 {
@@ -1208,6 +1272,44 @@ fn build_launcher_ui(s: &mut LoaderState) {
         if !spacer.is_null() {
             clear_flags(spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         }
+    }
+}
+
+extern "C" fn on_icon_batch(timer: Obj) {
+    let ld = api_timer_user_data(timer) as *mut LoaderState;
+    if ld.is_null() {
+        api_timer_del(timer);
+        return;
+    }
+    let s = unsafe { &mut *ld };
+    if s.icon_buf.is_null() || s.launcher_root.is_null() || s.icon_done >= s.icon_total {
+        s.icon_timer = null_mut();
+        api_timer_del(timer);
+        return;
+    }
+    let start = s.icon_done as usize;
+    let end = (start + 4).min(s.icon_total as usize);
+    let custom_count = s.icon_custom_count as usize;
+    for pos in start..end {
+        let name_slice: &[u8] = if pos < custom_count {
+            let idx = s.icon_order[pos] as usize;
+            &s.slots[idx].name
+        } else {
+            STOCK_SHORTCUTS[pos - custom_count].0
+        };
+        let slot_ptr = unsafe { s.icon_buf.add(pos * ICON_BYTES) };
+        let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
+        icons::draw_app_glyph(name_slice, px);
+    }
+    let batch_ptr = unsafe { s.icon_buf.add(start * ICON_BYTES) };
+    let batch_bytes = ((end - start) * ICON_BYTES) as u32;
+    stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(batch_ptr as *const u8, batch_bytes);
+    stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+    s.icon_done = end as u8;
+    if s.icon_done >= s.icon_total {
+        s.icon_timer = null_mut();
+        api_timer_del(timer);
+        stock!(api::LV_OBJ_INVALIDATE, fn(Obj) -> ())(s.launcher_root);
     }
 }
 
@@ -1348,7 +1450,7 @@ fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
         unsafe { res_free(block) };
         return Err(());
     }
-    let mut crc = pkg::crc32(0, image);
+    let mut crc = fast_crc32(0, image);
     let base = block as u32;
     let mut scratch = [0u8; 256];
     let mut left = 4 * hdr.reloc_count as usize;
@@ -1360,7 +1462,7 @@ fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
             unsafe { res_free(block) };
             return Err(());
         }
-        crc = pkg::crc32(crc, chunk);
+        crc = fast_crc32(crc, chunk);
         if pkg::relocate(image, base, chunk, &mut next).is_err() {
             unsafe { res_free(block) };
             return Err(());
@@ -1379,6 +1481,17 @@ fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
         unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
     }
     Ok((block, hdr.entry))
+}
+
+fn fast_crc32(init: u32, data: &[u8]) -> u32 {
+    #[cfg(not(test))]
+    {
+        stock!(0x100A_4C11u32, fn(u32, *const u8, usize) -> u32)(init, data.as_ptr(), data.len())
+    }
+    #[cfg(test)]
+    {
+        pkg::crc32(init, data)
+    }
 }
 
 fn arm_app_guard() -> bool {

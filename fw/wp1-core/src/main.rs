@@ -34,12 +34,15 @@ type FsFile = [u8; 0x2C];
 type ViewProc = extern "C" fn(u16, u8, *mut u8) -> i32;
 
 const W1HK_MAGIC: u32 = 0x4B48_3157; // "W1HK"
+const CORE_CACHE_MAGIC: u32 = 0x434F_5245; // "CORE"
 #[cfg(not(test))]
 const CORE_RESIDENT_BASE: u32 = 0x187F_F000;
 #[cfg(not(test))]
 const CORE_RESIDENT_MAX: usize = 0x0E00;
 #[cfg(not(test))]
 const CORE_STATE_ADDR: u32 = 0x187F_FE00;
+#[cfg(not(test))]
+const CORE_CACHE_ADDR: u32 = 0x187F_FE20;
 
 const CLOCK_VIEW_ID: u16 = 0x0010;
 const APPLIST_VIEW_ID: u16 = 0x0012;
@@ -71,7 +74,11 @@ const UI_MEM_RES_FREE: u32 = api::UI_MEM_RES_FREE;
 const MEM_DCACHE_CLEAN: u32 = api::MEM_DCACHE_CLEAN;
 #[cfg(not(test))]
 const MEM_DCACHE_SYNC: u32 = api::MEM_DCACHE_SYNC;
-const STOCK_CRC32: u32 = 0x1013_4269;
+const STOCK_CRC32: u32 = 0x100A_4C11;
+const CMD_PUSH: u16 = 0x90A1;
+const CMD_DELETE: u16 = 0x90A2;
+const CMD_MSG: u16 = 0x90A5;
+const MSG_SUB_SLOT_INFO: u8 = 0x04;
 
 /// Exact binary layout of `wp1-stub` v4's `Wp1Hooks` at `0x183F0C40`.
 #[repr(C)]
@@ -157,6 +164,7 @@ pub extern "C" fn core_main(hk: *mut Wp1Hooks) -> i32 {
         st.boot_timer_fn = on_boot_timer as *const () as usize as u32;
         st.settle_timer_fn = on_settle_timer as *const () as usize as u32;
         h.on_view = Some(core_on_view);
+        h.on_ble = Some(core_on_ble);
         h.on_msg = Some(core_on_msg);
         h.core_block = dst;
         stock!(UI_MEM_RES_FREE, fn(*mut u8) -> ())(src);
@@ -167,6 +175,7 @@ pub extern "C" fn core_main(hk: *mut Wp1Hooks) -> i32 {
         st.boot_timer_fn = on_boot_timer as *const () as usize as u32;
         st.settle_timer_fn = on_settle_timer as *const () as usize as u32;
         h.on_view = Some(core_on_view);
+        h.on_ble = Some(core_on_ble);
         h.on_msg = Some(core_on_msg);
     }
 
@@ -244,9 +253,64 @@ extern "C" fn on_boot_timer(timer: Obj) {
     let loader = *b"/NOR:/WP1LOAD.BIN\0";
     let app_guard = *b"/NOR:/WP1APP.FLG\0";
     let left_flag = *b"/NOR:/WP1LEFT.FLG\0";
-    if fs_exists(&loader) && !fs_exists(&app_guard) && !fs_exists(&left_flag) && has_openform_slot() {
+    if fs_exists(&loader) && !fs_exists(&app_guard) && !fs_exists(&left_flag) && has_paired_openform_slot() {
         let _ = stock!(VIEW_STACK_PUSH_VIEW, fn(u16, *const c_void) -> i32)(CUSTOM_VIEW_ID, null());
     }
+}
+
+/// Optional BLE hook (`W1HK.on_ble`).
+/// CRITICAL: `wp1-stub` treats `0` as "pass through to default handler", `> 0` as reply byte count,
+/// and `< 0` as an error rejection. Always return `0` for any unhandled command.
+extern "C" fn core_on_ble(
+    cmd_id: u16,
+    payload: *const u8,
+    len: u32,
+    out: *mut u8,
+    out_cap: u32,
+) -> i32 {
+    if cmd_id != CMD_MSG || payload.is_null() || len != 2 || out.is_null() || out_cap < 32 {
+        return 0;
+    }
+    let sub = unsafe { *payload };
+    if sub != MSG_SUB_SLOT_INFO {
+        return 0;
+    }
+    let slot = unsafe { *payload.add(1) };
+    if slot as usize >= WP1_APP_SLOTS {
+        return -22;
+    }
+    let mut rep = [0u8; 32];
+    rep[0] = slot;
+    let mut path = *b"/NOR:/WP1A00.BIN\0";
+    path[10] = b'0' + (slot / 10);
+    path[11] = b'0' + (slot % 10);
+    let mut file: FsFile = [0; 0x2C];
+    let mut raw = [0u8; HEADER_SIZE];
+    if fs_open(&mut file, &path, FS_O_READ) >= 0 {
+        let ok = fs_read_exact(&mut file, &mut raw);
+        fs_close(&mut file);
+        if ok && rd_u32(&raw, 0) == 0x4132_5057 {
+            rep[1] = 1;
+            rep[2] = raw[6];
+            rep[3] = raw[7];
+            let mut i = 0;
+            while i < 4 {
+                rep[4 + i] = raw[0x24 + i];
+                i += 1;
+            }
+            let mut j = 0;
+            while j < 24 {
+                rep[8 + j] = raw[8 + j];
+                j += 1;
+            }
+        }
+    }
+    let mut k = 0;
+    while k < 32 {
+        unsafe { core::ptr::write_volatile(out.add(k), rep[k]) };
+        k += 1;
+    }
+    32
 }
 
 extern "C" fn on_settle_timer(timer: Obj) {
@@ -331,7 +395,7 @@ fn is_valid_openform_header(raw: &[u8; HEADER_SIZE]) -> bool {
     crc == hdr_crc
 }
 
-fn has_openform_slot() -> bool {
+fn has_paired_openform_slot() -> bool {
     let mut file: FsFile = [0; 0x2C];
     let mut raw = [0u8; HEADER_SIZE];
     for slot in 0..WP1_APP_SLOTS {
@@ -344,7 +408,12 @@ fn has_openform_slot() -> bool {
         let ok = fs_read_exact(&mut file, &mut raw);
         fs_close(&mut file);
         if ok && is_valid_openform_header(&raw) {
-            return true;
+            let mut store = *b"/NOR:/WP1D00.DAT\0";
+            store[10] = b'0' + (slot as u8 / 10);
+            store[11] = b'0' + (slot as u8 % 10);
+            if fs_exists(&store) {
+                return true;
+            }
         }
     }
     false
@@ -541,11 +610,34 @@ mod tests {
             w.files.insert("WP1CORE.FLG".into(), b"wp1_".to_vec());
             w.files.insert("WP1LOAD.BIN".into(), b"loader".to_vec());
             w.files.insert("WP1A00.BIN".into(), make_pkg("OpenForm"));
+            w.files.insert("WP1D00.DAT".into(), vec![1; 84]);
         });
         let mut hk = fresh_hooks();
         assert_eq!(core_main(&mut hk), 0);
         assert!(hk.on_view.is_some());
+        assert!(hk.on_ble.is_some());
         assert!(hk.on_msg.is_some());
+
+        // Test CMD_MSG sub-op 0x04 (slot info) returns metadata for slot 0 and passes through all other commands.
+        let mut out = [0u8; 32];
+        let req = [MSG_SUB_SLOT_INFO, 0u8];
+        let on_ble = hk.on_ble.unwrap();
+        assert_eq!(on_ble(CMD_MSG, req.as_ptr(), 2, out.as_mut_ptr(), 32), 32);
+        assert_eq!(out[0], 0);
+        assert_eq!(out[1], 1);
+        assert_eq!(&out[8..16], b"OpenForm");
+        // All normal commands MUST return 0 (pass through to wp1-stub default handler).
+        for (cmd, p) in [
+            (0x90A1u16, [0u8, 0].as_slice()),
+            (0x90A2u16, [0u8].as_slice()),
+            (0x90A3u16, [200u8, 0].as_slice()),
+            (0x90A4u16, [0xF0u8, 0].as_slice()),
+            (0x90A5u16, [0x01u8, 0xE0].as_slice()),
+            (0x90A5u16, [0x02u8].as_slice()),
+            (0x90A5u16, [0x03u8].as_slice()),
+        ] {
+            assert_eq!(on_ble(cmd, p.as_ptr(), p.len() as u32, out.as_mut_ptr(), 32), 0);
+        }
 
         assert_eq!(hk.on_view.unwrap()(CLOCK_VIEW_ID, MSG_VIEW_LAYOUT, core::ptr::null_mut()), -1);
         assert_eq!(hk.on_view.unwrap()(CLOCK_VIEW_ID, MSG_VIEW_LAYOUT, core::ptr::null_mut()), -1);
