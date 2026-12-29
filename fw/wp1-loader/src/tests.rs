@@ -17,10 +17,18 @@ struct World {
     app_rc: i32,
     app_takes_key: bool,
     guard_during_layout: (bool, bool),
+    flash: u32,
+    event_user: usize,
 }
 
 thread_local!(static WORLD: RefCell<World> = RefCell::default());
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+static mut SHARED: core::mem::MaybeUninit<Shared> = core::mem::MaybeUninit::zeroed();
+
+pub fn shared() -> Option<&'static mut Shared> {
+    let sh = unsafe { (*(&raw mut SHARED)).assume_init_mut() };
+    (sh.magic == api::SHARED_MAGIC).then_some(sh)
+}
 
 fn world<T>(f: impl FnOnce(&mut World) -> T) -> T {
     WORLD.with(|w| f(&mut w.borrow_mut()))
@@ -39,6 +47,7 @@ extern "C" fn open(file: *mut FsFile, path: *const u8, flags: u8) -> i32 {
                 return -2;
             }
             w.files.insert(path.clone(), Vec::new());
+            w.flash += 1;
         }
         w.next += 1;
         w.open.insert(w.next, (path, 0));
@@ -69,6 +78,7 @@ extern "C" fn read(file: *mut FsFile, out: *mut u8, len: usize) -> i32 {
 
 extern "C" fn write(file: *mut FsFile, data: *const u8, len: usize) -> i32 {
     world(|w| {
+        w.flash += 1;
         let (path, at) = w.open.get_mut(&handle(file)).unwrap();
         let old = w.files.get_mut(path).unwrap();
         old.resize(old.len().max(*at + len), 0);
@@ -85,6 +95,7 @@ extern "C" fn unlink(path: *const u8) -> i32 {
             return -2;
         }
         w.log.push(format!("unlink {path}"));
+        w.flash += 1;
         0
     })
 }
@@ -126,6 +137,10 @@ extern "C" fn timer(cb: extern "C" fn(Obj), period: u32, user: Obj) -> Obj {
     t as Obj
 }
 
+extern "C" fn tick() -> u32 {
+    world(|w| w.now)
+}
+
 extern "C" fn timer_del(t: Obj) {
     world(|w| w.timers.retain(|(at, ..)| *at != t as usize));
 }
@@ -133,6 +148,10 @@ extern "C" fn timer_del(t: Obj) {
 extern "C" fn pop() -> i32 {
     world(|w| w.log.push("pop".into()));
     0
+}
+
+extern "C" fn event_user(_event: Obj) -> Obj {
+    world(|w| w.event_user as Obj)
 }
 
 extern "C" fn nothing() -> i32 {
@@ -156,7 +175,9 @@ pub fn stock_address(addr: u32) -> usize {
         api::LV_OBJ_DEL => delete_object as *const () as usize,
         api::LV_LABEL_SET_TEXT => set_text as *const () as usize,
         api::LV_TIMER_CREATE => timer as *const () as usize,
+        api::LV_TICK_GET => tick as *const () as usize,
         api::LV_TIMER_DEL => timer_del as *const () as usize,
+        api::LV_EVENT_GET_USER_DATA => event_user as *const () as usize,
         api::VIEW_STACK_POP => pop as *const () as usize,
         api::LVGL_BITMAP_FONT_OPEN => no_font as *const () as usize,
         _ => nothing as *const () as usize,
@@ -213,7 +234,26 @@ impl Watch {
             w.files.insert("WP1D00.DAT".into(), b"drawing".to_vec());
             w.files.insert("WP1A03.BIN".into(), package("OpenForm"));
         });
+        *kept() = NOTHING_KEPT;
+        unsafe { ACTIVE_LOADER = null_mut() };
+        let sh = unsafe { (*(&raw mut SHARED)).write(core::mem::zeroed()) };
+        sh.magic = api::SHARED_MAGIC;
         Watch { ctx: null_mut(), _turn: turn }
+    }
+
+    fn resident() -> Watch {
+        let watch = Watch::new();
+        shared().unwrap().owned = 1;
+        watch
+    }
+
+    fn show(&mut self) {
+        let mut display: *mut c_void = block(8) as *mut c_void;
+        assert_eq!(loader_main(0x12, api::MSG_VIEW_LAYOUT, &mut display as *mut _ as *mut u8, &mut self.ctx), 0);
+    }
+
+    fn hide(&mut self) {
+        loader_main(0x12, api::MSG_VIEW_DELETE, null_mut(), &mut self.ctx);
     }
 
     fn open(&mut self) {
@@ -235,6 +275,7 @@ impl Watch {
 
     fn crash(&mut self) {
         self.ctx = null_mut();
+        *kept() = NOTHING_KEPT;
         world(|w| {
             w.timers.clear();
             w.open.clear();
@@ -301,7 +342,7 @@ fn a_press_the_app_does_not_take_shows_the_list_and_the_next_one_leaves() {
     w.key(api::KEY_POWER_SHORT_UP);
     assert_eq!(world(|w| w.log.last().cloned()).as_deref(), Some("pop"));
     w.close();
-    assert!(!has("WP1LEFT.FLG"));
+    assert_eq!(shared().unwrap().left, 0);
 }
 
 #[test]
@@ -376,11 +417,12 @@ fn without_a_guard_file_nothing_starts_by_itself() {
 fn other_apps_and_their_files_are_left_alone() {
     let mut w = Watch::new();
     let before = world(|w| w.files.clone());
+    let apps = || world(|w| w.files.iter().filter(|(name, _)| *name != "WP1OK.DAT").map(|(n, d)| (n.clone(), d.clone())).collect::<BTreeMap<_, _>>());
     w.open();
     w.key(api::KEY_POWER_SHORT_UP);
     w.tap(0);
     w.close();
-    assert_eq!(world(|w| w.files.clone()), before);
+    assert_eq!(apps(), before);
     world(|w| w.files.remove("WP1A03.BIN"));
     w.open();
     assert_eq!(w.running(), None, "only OpenForm starts by itself");
@@ -413,4 +455,150 @@ fn the_table_only_grew_at_the_end() {
     assert_eq!(core::mem::offset_of!(Wp1Api, read_accel), 16);
     assert_eq!(core::mem::offset_of!(Wp1Api, panel_set_color), 16 + 26 * pointer);
     assert_eq!(core::mem::offset_of!(Wp1Api, firmware), 16 + 27 * pointer);
+}
+
+fn flash() -> u32 {
+    world(|w| core::mem::take(&mut w.flash))
+}
+
+fn proof_of(what: usize) -> u32 {
+    world(|w| w.files.get("WP1OK.DAT").map_or(0, |d| rd_u32(d, 4 * what)))
+}
+
+#[test]
+fn an_app_that_ran_well_once_never_touches_flash_again() {
+    let mut w = Watch::resident();
+    world(|w| w.files.remove("WP1D03.DAT"));
+    w.show();
+    assert!(w.shows_list());
+    flash();
+    w.tap(3);
+    assert!(has("WP1APP.FLG"), "a new app runs behind the guard");
+    pass(9_999);
+    w.key(api::KEY_POWER_SHORT_UP);
+    assert_eq!((has("WP1APP.FLG"), proof_of(4)), (false, 0), "too short to tell");
+    w.tap(3);
+    pass(10_000);
+    assert!(has("WP1APP.FLG"), "no flash write in the middle of an app");
+    w.key(api::KEY_POWER_SHORT_UP);
+    assert_eq!((has("WP1APP.FLG"), proof_of(4)), (false, w.state().slots[3].crc));
+    w.hide();
+    flash();
+    for _ in 0..5 {
+        w.show();
+        w.tap(3);
+        pass(60_000);
+        w.key(api::KEY_POWER_SHORT_UP);
+        assert!(w.shows_list());
+        w.hide();
+        pass(60_000);
+    }
+    assert_eq!(flash(), 0);
+    world(|w| {
+        let mut new = package("OpenForm");
+        *new.last_mut().unwrap() = 1;
+        let crc = pkg::crc32(0, &new[HEADER_SIZE..]);
+        new[0x30..0x34].copy_from_slice(&crc.to_le_bytes());
+        let crc = pkg::crc32(0, &new[..0x34]);
+        new[0x34..0x38].copy_from_slice(&crc.to_le_bytes());
+        w.files.insert("WP1A03.BIN".into(), new);
+    });
+    w.show();
+    w.tap(3);
+    assert!(has("WP1APP.FLG"), "another build starts over");
+    w.hide();
+}
+
+#[test]
+fn the_proof_survives_a_restart() {
+    let mut w = Watch::new();
+    w.open();
+    assert_ne!(proof_of(0), 0xFFFF_FFFF);
+    pass(10_000);
+    let crc = w.state().slots[3].crc;
+    w.close();
+    assert_eq!(proof_of(4), crc);
+    w.crash();
+    flash();
+    w.open();
+    assert_eq!(w.running(), Some(3));
+    assert!(!has("WP1APP.FLG"));
+    w.close();
+}
+
+#[test]
+fn the_drawer_proves_itself_through_the_stub_and_then_opens_from_memory() {
+    let mut w = Watch::new();
+    world(|w| {
+        w.files.remove("WP1A03.BIN");
+        w.files.insert("WP1LOAD.BIN".into(), package("wp1-loader"));
+    });
+    w.open();
+    let expected = world(|w| rd_u32(&w.files["WP1LOAD.BIN"], 0x30));
+    assert_eq!(proof_of(api::PROOF_LOADER), expected);
+    w.close();
+}
+
+#[test]
+fn icons_are_drawn_in_steps_kept_for_a_while_and_drawn_again_after_a_change() {
+    let mut w = Watch::resident();
+    world(|w| w.files.remove("WP1A03.BIN"));
+    w.show();
+    assert_eq!(w.state().icon_done as usize, ICONS_FIRST);
+    while w.state().icon_done < w.state().icon_total {
+        pass(ICON_BATCH_MS);
+    }
+    pass(ICON_BATCH_MS);
+    let first = kept().icons;
+    assert!(!first.is_null() && w.state().icon_timer.is_null());
+    w.hide();
+    pass(ICONS_KEPT_MS - 1);
+    w.show();
+    assert_eq!((w.state().icon_buf, w.state().icon_done), (first, w.state().icon_total));
+    pass(ICONS_KEPT_MS);
+    assert_eq!(kept().icons, first, "never dropped while the drawer shows them");
+    w.hide();
+    shared().unwrap().generation += 1;
+    w.show();
+    assert_eq!(w.state().icon_done as usize, ICONS_FIRST);
+    w.hide();
+    pass(ICONS_KEPT_MS);
+    assert!(kept().icons.is_null() && world(|w| w.timers.is_empty()));
+}
+
+#[test]
+fn the_list_is_read_again_only_after_a_change() {
+    let mut w = Watch::resident();
+    w.show();
+    w.key(api::KEY_POWER_SHORT_UP);
+    world(|w| w.files.remove("WP1A00.BIN"));
+    w.hide();
+    w.show();
+    assert!(w.state().slots[0].present);
+    w.hide();
+    shared().unwrap().generation += 1;
+    w.show();
+    assert!(!w.state().slots[0].present);
+    w.hide();
+}
+
+#[test]
+fn a_tap_starts_the_app_after_the_touch_is_over() {
+    let mut w = Watch::resident();
+    world(|w| w.files.remove("WP1D03.DAT"));
+    w.show();
+    let row = w.state().row_clicks.iter().position(|r| r.slot == 3 && r.stock_view == 0).unwrap();
+    let click = &mut w.state().row_clicks[row] as *mut RowClick;
+    world(|w| w.event_user = click as usize);
+    on_app_row_click(1 as Obj);
+    on_app_row_click(1 as Obj);
+    assert_eq!(w.running(), None);
+    pass(1);
+    assert_eq!(w.running(), Some(3));
+    w.hide();
+    w.show();
+    on_app_row_click(1 as Obj);
+    w.hide();
+    pass(1);
+    assert!(w.ctx.is_null(), "closing the drawer cancels the tap");
 }

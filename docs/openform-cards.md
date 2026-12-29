@@ -5,6 +5,7 @@ The app draws what OpenForm sends and nothing of its own design. This page is wh
 State: `wp1-stub` v4 (`ABI 1.2`, K1-AES authenticated `0x90A1..=0x90FF`, `AT GETSECRET`/`SETSECRET` disabled),
 `wp1-core` (`slot C`, `0x187FF000`), `wp1-loader` (`slot L`, ABI 1.5 + `W1HK` SRAM mailbox), and `openform-cards`
 (`slot 0`, `DEMCR`/`DWT_CYCCNT` enabled) are deployed on physical `D395` (`11.0.0.57`) with live `C3 ALIVE` verified.
+Speed, crash guards and memory of the drawer are in [wp1-drawer.md](wp1-drawer.md).
 `openform-pair.py measure` and `OFW1:` QR pairing still require an awake-screen physical run.
 
 | Part | Where |

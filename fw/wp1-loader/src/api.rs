@@ -18,20 +18,28 @@ pub const WP1_APP_SLOTS: usize = 16;
 pub const WP1_APP_MAX_BYTES: u32 = 0x20000;
 
 /// View & app lifecycle messages.
+pub const MSG_VIEW_PRELOAD: u8 = 2;
 pub const MSG_VIEW_LAYOUT: u8 = 3;
 pub const MSG_VIEW_DELETE: u8 = 4;
 pub const MSG_VIEW_KEY: u8 = 0x81;
+pub const MSG_RELEASE: u8 = 0xF1;
 pub const KEY_POWER_SHORT_UP: u32 = 0x0400_0001;
 
 pub const TEXT_ALIGN_LEFT: u8 = 1;
 pub const TEXT_ALIGN_CENTER: u8 = 2;
 
 /// Stock `11.0.0.57` addresses verified in `docs/recon-wp1.md` (used internally by `wp1-loader`).
+pub const VIEW_GET_DATA: u32 = 0x1011_4269;
+pub const VIEW_STACK_GET_TOP: u32 = 0x1011_09A9;
+pub const UI_VIEW_LAYOUT: u32 = 0x1014_8227;
 pub const UI_VIEW_PAINT: u32 = 0x1014_824D;
 pub const VIEW_STACK_PUSH_VIEW: u32 = 0x1014_884B;
 pub const VIEW_STACK_POP: u32 = 0x1011_0C7D;
 /// Shared `W1HK` SRAM hook table & zero-flash-wear BLE mailbox exposed by `wp1-stub` v4.
 pub const HOOKS_SRAM_ADDR: u32 = 0x183F_0C40;
+pub const STOCK_CRC32: u32 = 0x100A_4C11;
+pub const STOCK_MEMCPY: u32 = 0x1013_271B;
+pub const STOCK_MEMSET: u32 = 0x1013_2723;
 pub const LV_DISP_GET_SCR_ACT: u32 = 0x100B_BAC9;
 pub const LV_OBJ_CREATE: u32 = 0x100B_D6AD;
 pub const LV_OBJ_DEL: u32 = 0x1013_8D67;
@@ -64,6 +72,8 @@ pub const LV_LABEL_CREATE: u32 = 0x100C_D531;
 pub const LV_LABEL_SET_TEXT: u32 = 0x100C_DCBD;
 pub const LV_TIMER_CREATE: u32 = 0x100C_AC89;
 pub const LV_TIMER_DEL: u32 = 0x100C_ACC9;
+pub const LV_TIMER_LIST: u32 = 0x1802_DC8C;
+pub const LV_TICK_GET: u32 = 0x1013_BE65;
 pub const LV_STYLE_INIT: u32 = 0x1013_CAEB;
 pub const LV_STYLE_RESET: u32 = 0x100C_A955;
 pub const LV_STYLE_SET_BG_COLOR: u32 = 0x1013_CBB7;
@@ -109,6 +119,33 @@ pub const POWER_GET_BAT_CAPACITY: u32 = 0x1013_E5D7;
 /// `wewear` BLE session: `*(u32*)WEWEAR_SESSION` -> `{ +0x04 bit0 = connected, +0x18 = stream handle }`.
 pub const WEWEAR_SESSION: u32 = 0x1802_7EF4;
 pub const BLE_SEND_DATA: u32 = 0x1008_8F29;
+
+pub const SHARED_ADDR: u32 = 0x187F_FE40;
+pub const SHARED_MAGIC: u32 = 0x3250_5731;
+pub const PROOF_PATH: &[u8] = b"/NOR:/WP1OK.DAT\0";
+pub const PROOF_LOADER: usize = 0;
+pub const PROOFS: usize = 1 + WP1_APP_SLOTS;
+
+#[repr(C)]
+pub struct Shared {
+    pub magic: u32,
+    pub generation: u32,
+    pub core_stale: u32,
+    pub loader_stale: u32,
+    pub owned: u32,
+    pub quiet: u32,
+    pub left: u32,
+    pub left_at: u32,
+    pub open_ms: u32,
+    pub loader_block: *mut u8,
+    pub loader_entry: u32,
+    pub loader_ctx: *mut c_void,
+    pub push_buf: *mut u8,
+    pub push_slot: u32,
+    pub push_len: u32,
+    pub push_done: u32,
+    pub hooks: *mut c_void,
+}
 
 /// Mailbox payload limits (`0x90A5`): host -> watch writes up to 240 B, a host poll returns up to 60 B.
 pub const MSG_IN_MAX: u32 = 240;
