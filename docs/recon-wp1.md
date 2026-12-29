@@ -135,7 +135,7 @@ WP1 has a **single physical side button** (`onoffkey`, no rotary crown) and capa
 | `ui_mem` table (`FB`, `GUI`, `RES`) | `0x10157290` | high | 3 × `0x1C`-byte records (`0=FB`, `1=GUI`, `2=RES`) |
 | `ui_mem` `RES` alloc / free | `0x1010EBD5` / `0x1010EC01` | high | Mutex `0x1800E5D4`, executable RAM pool `0x180F4800` (`0x2FC290` B / ~3.0 MiB); backed by `sys_heap_alloc` (`0x1012CEF2`), safely returns `NULL` on OOM |
 | `fs_open` / `fs_close` | `0x100A5F15` / `0x100A60AD` | high | Zephyr `struct fs_file_t` (`0x2C` B); flags `READ=1`, `WRITE=2`, `CREATE=0x10` |
-| `fs_read` / `fs_write` / `fs_seek` / `fs_sync` | `0x100A60F9` / `0x100A6145` / `0x100A6191` / `0x100A622B` | high | Operates on writable 4 MiB `/NOR:/` FAT12 `udisk` partition (synthetic NOR `0x01200000`) |
+| `fs_read` / `fs_write` / `fs_seek` / `fs_sync` | `0x100A60F9` / `0x100A6145` / `0x100A6191` / `0x100A6229` | high | Operates on writable 4 MiB `/NOR:/` FAT12 `udisk` partition (synthetic NOR `0x01200000`) |
 | `fs_unlink` / `fs_stat` | `0x100A65C5` / `0x100A667D` | high | Used by Crash Guard (`/NOR:/WP1BOOT.FLG`) |
 | `applist_view` (`0x0012`) layout | `0x10054A71` | high | `root` at `[applist_data+0]`, `scroll_cont` at `[applist_data+4]` (20-child scroll handler at `0x10054855`), pre-initialized text style at `applist_data+0x4F4`. Attaching UI to `root` avoids touching `scroll_cont`. |
 | `lv_obj_add_flag` / `lv_obj_set_local_style_prop` | `0x10136E77` / `0x100BF515` | high | Used for clickable pills (`LV_OBJ_FLAG_CLICKABLE = 0x2`, `LV_EVENT_CLICKED = 7`) |
