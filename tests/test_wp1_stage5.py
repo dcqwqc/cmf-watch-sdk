@@ -10,6 +10,7 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from pathlib import Path
@@ -64,6 +65,22 @@ class Wp1BleProtocolTest(unittest.TestCase):
         self.assertEqual(info.installed_slots, [0])
         self.assertAlmostEqual(info.accel_xyz[2], 1.0, places=3)
         self.assertEqual((info.hr_bpm, info.hr_valid), (72, 5))
+
+    def test_apps_and_health(self) -> None:
+        class Watch(wp1.Wp1BleClient):
+            async def _request(self, cmd_id, payload=b"", timeout=6.0, *, force_aes=False):
+                assert cmd_id == wp1.CMD_MSG
+                if payload[0] == wp1.MSG_HEALTH:
+                    return bytes([5, 2, 1, 1]) + struct.pack("<IIIB", 42, 7, 3000, 2) + bytes(15)
+                slot = payload[1]
+                name = {0: b"OpenForm", 4: b"Tetris"}.get(slot, b"")
+                return struct.pack("<BBBBI24s", slot, bool(name), 0, 4, 100 * slot, name)
+
+        watch = Watch(None)
+        self.assertEqual(asyncio.run(watch.apps()), [wp1.Wp1App(0, "OpenForm", 0), wp1.Wp1App(4, "Tetris", 400)])
+        self.assertEqual(asyncio.run(watch.health()), wp1.Wp1Health(2, True, True, 42, 7, 3000, False, True))
+        with self.assertRaises(ValueError):
+            wp1.parse_health(b"WP1\xea" + bytes(28))
 
     def test_parse_status_and_push_chunks(self) -> None:
         self.assertEqual(wp1.parse_status(b"WP1\x00"), 0)

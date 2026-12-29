@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -663,6 +664,8 @@ def parser():
         ("audit", "Run anti-brick safety audit on a WP1 AOTA firmware image (offline)"),
         ("revert-image", "Build a verified higher-version 100%% stock 11.0.0.57 rollback AOTA (offline)"),
         ("info", "Read WP1 telemetry (battery, accel, HR, installed slots)"),
+        ("apps", "List the installed apps"),
+        ("health", "Read how the drawer is doing: last open time, free UI stack, waiting updates"),
         ("push", "Upload a .wp2app loader (slot L) or app (slot 0..15) to /NOR:/"),
         ("delete", "Delete a slot (0..15 or L) from /NOR:/"),
         ("clear-guards", "Clear stale /NOR:/WP1BOOT.FLG and /NOR:/WP1APP.FLG Crash Guard markers"),
@@ -752,7 +755,12 @@ def cmd_wp1_ble(args):
                 info = await client.info()
                 if info.auth_required or args.action in ("push", "canvas"):
                     await client.authenticate(_wp1_key())
-                if args.action == "push":
+                if args.action == "apps":
+                    for app in await client.apps():
+                        print(f"{app.slot:2}  {app.name:<24} {app.image_bytes:>7} B")
+                elif args.action == "health":
+                    print(json.dumps(dataclasses.asdict(await client.health()), indent=2))
+                elif args.action == "push":
                     slot = wp1.SLOT_LOADER if args.slot == "L" else (wp1.SLOT_CORE if args.slot == "C" else int(args.slot))
                     await client.push(slot, args.package.read_bytes())
                     print(f"pushed {args.package.name} to slot {args.slot}")

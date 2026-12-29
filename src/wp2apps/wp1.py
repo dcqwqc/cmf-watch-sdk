@@ -39,9 +39,13 @@ SLOT_SAFE_MODE = 0xFD
 SLOT_CORE = 0xFC
 MAX_CHUNK = 240
 MSG_MAGIC = b"WP1M"
+MSG_SLOT_INFO = 0x04
+MSG_HEALTH = 0x05
 PUSH_HEADER = struct.Struct("<BBI")
 
 INFO_STRUCT = struct.Struct("<4sBBBBHBBHBBfffBBH")
+SLOT_STRUCT = struct.Struct("<BBBBI24s")
+HEALTH_STRUCT = struct.Struct("<BBBBIIIB")
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,25 @@ class AotaEntry:
     size: int
     reserved: int
     crc32: int
+
+
+@dataclass(frozen=True)
+class Wp1App:
+    slot: int
+    name: str
+    image_bytes: int
+
+
+@dataclass(frozen=True)
+class Wp1Health:
+    core_version: int
+    drawer_open: bool
+    drawer_resident: bool
+    last_open_ms: int
+    changes: int
+    ui_stack_free: int
+    drawer_waiting: bool
+    core_waiting: bool
 
 
 @dataclass(frozen=True)
@@ -493,6 +516,18 @@ def parse_info(raw: bytes) -> Wp1Info:
     )
 
 
+def parse_app(raw: bytes) -> Wp1App | None:
+    slot, present, _, _, size, name = SLOT_STRUCT.unpack_from(raw)
+    return Wp1App(slot, name.split(b"\0")[0].decode("utf-8", "replace"), size) if present else None
+
+
+def parse_health(raw: bytes) -> Wp1Health:
+    kind, version, opened, resident, ms, changes, stack, waiting = HEALTH_STRUCT.unpack_from(raw)
+    if kind != MSG_HEALTH:
+        raise ValueError(f"unexpected WP1 health reply {raw!r}")
+    return Wp1Health(version, bool(opened), bool(resident), ms, changes, stack, bool(waiting & 1), bool(waiting & 2))
+
+
 def parse_status(raw: bytes) -> int:
     """Decodes the 4-byte 'WP1' + i8 status reply from CMD_PUSH / CMD_DELETE / CMD_MOTOR / CMD_OPEN."""
     if len(raw) < 4 or raw[:3] != b"WP1":
@@ -668,6 +703,16 @@ class Wp1BleClient:
 
     async def delete(self, slot: int) -> None:
         parse_status(await self._request(CMD_DELETE, bytes([slot])))
+
+    async def apps(self) -> list[Wp1App]:
+        found = [parse_app(await self._request(CMD_MSG, bytes([MSG_SLOT_INFO, slot]))) for slot in range(16)]
+        return [app for app in found if app]
+
+    async def health(self) -> Wp1Health:
+        reply = await self._request(CMD_MSG, bytes([MSG_HEALTH]))
+        if reply[:3] == b"WP1":
+            parse_status(reply)
+        return parse_health(reply)
 
     async def clear_guards(self) -> None:
         parse_status(await self._request(CMD_DELETE, bytes([SLOT_CLEAR_GUARDS])))
