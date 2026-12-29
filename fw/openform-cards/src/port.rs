@@ -6,6 +6,7 @@ use crate::profile::{Shape, APP_VERSION, WATCH};
 use crate::raster::Surface;
 use crate::seal::{Link, Trust, OVERHEAD, SALT, SEALED, TAG};
 use crate::MAILBOX;
+use core::mem::MaybeUninit;
 
 pub const IN_DECLARE: u8 = 0xE0;
 pub const IN_PAIR: u8 = 0xE1;
@@ -41,19 +42,35 @@ pub struct Port {
 }
 
 impl Port {
+    const BLANK: Port = Port {
+        deck: Deck::new(WATCH),
+        link: Link::new(),
+        pairing: Pairing::CLOSED,
+        seq: 0,
+        key: None,
+        key_ms: 0,
+        hold: None,
+        hold_ms: 0,
+    };
+
     pub fn new(state: &[u8]) -> Port {
-        let mut port = Port {
-            deck: Deck::new(WATCH),
-            link: Link::load(state),
-            pairing: Pairing::CLOSED,
-            seq: 0,
-            key: None,
-            key_ms: 0,
-            hold: None,
-            hold_ms: 0,
-        };
-        port.trust_changed();
+        let mut port = Port::BLANK;
+        port.restore(state);
         port
+    }
+
+    #[inline(never)]
+    pub fn new_in(place: &mut MaybeUninit<Port>, state: &[u8]) {
+        static BLANK: Port = Port::BLANK;
+        unsafe {
+            core::ptr::copy_nonoverlapping(&BLANK, place.as_mut_ptr(), 1);
+            place.assume_init_mut().restore(state);
+        }
+    }
+
+    fn restore(&mut self, state: &[u8]) {
+        self.link = Link::load(state);
+        self.trust_changed();
     }
 
     fn trust_changed(&mut self) {
@@ -115,6 +132,7 @@ impl Port {
         self.send(host, &mut f[..n])
     }
 
+    #[inline(never)]
     pub fn message(&mut self, host: &mut dyn Host, bytes: &[u8]) -> bool {
         match (bytes.first(), self.link.trust) {
             (Some(&SEALED), Trust::Paired) => {
@@ -206,6 +224,7 @@ impl Port {
         true
     }
 
+    #[inline(never)]
     fn measured(&mut self, host: &mut dyn Host) -> bool {
         if !self.pairing.measured() {
             return false;

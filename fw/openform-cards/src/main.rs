@@ -120,6 +120,7 @@ pub extern "C" fn app_main(
     }
 }
 
+#[inline(never)]
 fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
     enable_cycle_counter();
     let raw = (api.alloc)(size_of::<App>() as u32) as *mut App;
@@ -138,10 +139,9 @@ fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
     }
     let mut state = [0u8; STATE + 1];
     let n = (api.store_load)(state.as_mut_ptr(), state.len() as u32).clamp(0, state.len() as i32) as usize;
-    let port = Port::new(&state[..n]);
-    state.fill(0);
     unsafe {
-        core::ptr::addr_of_mut!((*raw).port).write(port);
+        Port::new_in(&mut *(&raw mut (*raw).port).cast(), &state[..n]);
+        state.fill(0);
         core::ptr::addr_of_mut!((*raw).api).write(api);
         core::ptr::addr_of_mut!((*raw).canvas).write(canvas);
         core::ptr::addr_of_mut!((*raw).page).write(Surface::new(px, WIDTH, HEIGHT));
@@ -226,6 +226,7 @@ extern "C" fn on_tick(timer: Obj) {
     }
 }
 
+#[inline(never)]
 fn receive(s: &mut App) -> bool {
     let n = (s.api.msg_poll)(s.inbox.as_mut_ptr(), s.inbox.len() as u32);
     if n <= 0 {

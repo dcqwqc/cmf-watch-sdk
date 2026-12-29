@@ -211,7 +211,9 @@ impl Deck {
     }
 
     pub fn wipe(&mut self) {
-        self.cards = [EMPTY; SLOTS];
+        for card in &mut self.cards {
+            *card = EMPTY;
+        }
         self.shown = 0;
         self.press.active = false;
     }
