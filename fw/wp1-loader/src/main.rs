@@ -12,10 +12,12 @@
 //!   launcher; side button on the launcher pops back to the stock watch UI.
 
 mod api;
+mod icons;
 #[cfg(test)]
 mod tests;
 
 use api::{AccelSample, AppMain, BatteryInfo, HrSummary, Obj, TouchCb, TouchSample, Wp1Api, WP1_APP_SLOTS};
+use icons::{ICON_BYTES, ICON_SZ};
 #[cfg(not(test))]
 use core::arch::asm;
 use core::ffi::c_void;
@@ -34,15 +36,11 @@ static LEFT_PATH: &[u8] = b"/NOR:/WP1LEFT.FLG\0";
 static MSG_IN_PATH: &[u8] = b"/NOR:/WP1MSG.IN\0";
 static MSG_OUT_PATH: &[u8] = b"/NOR:/WP1MSG.OUT\0";
 
-// Launcher RGB565 palette.
-const BG_DEEP: u16 = 0x0883;     // #081018
-const CARD_PANEL: u16 = 0x1947;  // #182838
-const ACCENT_CYAN: u16 = 0x47BF; // #40F4FF
-const GUARD_RED: u16 = 0xE228;   // #E04440
-const BTN_AMBER: u16 = 0xFCC0;   // #FF9800
-const TEXT_WHITE: u16 = 0xFFFF;
-const TEXT_MUTED: u16 = 0x9CF3;
-const TEXT_DARK: u16 = 0x0841;
+// Strict monochrome OLED palette matching stock CMF Watch Pro 1 app list (zero colour, zero blue tint).
+const BG_BLACK: u16 = 0x0000;    // #000000 true OLED black
+const ICON_BG: u16 = 0x2945;     // #282828 fallback neutral charcoal circle
+const TEXT_WHITE: u16 = 0xFFFF;  // #FFFFFF pure white
+const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
 const AUTOSTART: &[u8] = b"OpenForm\0";
 const SETTLED_MS: u32 = 10_000;
@@ -86,6 +84,53 @@ use tests::stock_address;
 /// Lives in `.data` (relocated into writable `RES` RAM!).
 static mut ACTIVE_LOADER: *mut LoaderState = null_mut();
 
+const STOCK_SHORTCUTS: [(&[u8], u16); 7] = [
+    (b"Settings\0", 0x0031),
+    (b"Exercise\0", 0x0052),
+    (b"Heart Rate\0", 0x006F),
+    (b"Timer\0", 0x0048),
+    (b"Alarm\0", 0x0068),
+    (b"Flashlight\0", 0x006C),
+    (b"Find Phone\0", 0x0030),
+];
+const MAX_DRAWER_ROWS: usize = WP1_APP_SLOTS + STOCK_SHORTCUTS.len();
+
+/// Shared SRAM hook & zero-flash-wear BLE mailbox table exposed by `wp1-stub` v4 at `0x183F0C40`.
+const W1HK_MAGIC: u32 = 0x4B48_3157;
+
+#[repr(C)]
+struct Wp1HooksSram {
+    magic: u32,
+    version: u32,
+    _on_view: usize,
+    _on_key: usize,
+    _on_ble: usize,
+    _on_msg: usize,
+    _core_block: usize,
+    safe_mode: u8,
+    applist_ram: u8,
+    inbox_len: u16,
+    outbox_len: u16,
+    _pad: u16,
+    inbox: [u8; 256],
+    outbox: [u8; 256],
+}
+
+#[cfg(not(test))]
+fn sram_hooks() -> Option<&'static mut Wp1HooksSram> {
+    let ptr = api::HOOKS_SRAM_ADDR as *mut Wp1HooksSram;
+    if unsafe { core::ptr::read_volatile(&(*ptr).magic) } == W1HK_MAGIC {
+        Some(unsafe { &mut *ptr })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn sram_hooks() -> Option<&'static mut Wp1HooksSram> {
+    None
+}
+
 #[derive(Copy, Clone)]
 struct SlotInfo {
     present: bool,
@@ -97,6 +142,8 @@ struct SlotInfo {
 struct RowClick {
     loader: *mut LoaderState,
     slot: u8,
+    _pad: u8,
+    stock_view: u16,
 }
 
 #[repr(C)]
@@ -115,6 +162,7 @@ struct LoaderState {
     app_guard_tripped: u8,
     scr: Obj,
     launcher_root: Obj,
+    icon_buf: *mut u8,
     app_root: Obj,
     app_block: *mut u8,
     app_entry: u32,
@@ -123,9 +171,10 @@ struct LoaderState {
     font_open: u32,
     font: [u32; 16],
     slots: [SlotInfo; WP1_APP_SLOTS],
-    row_clicks: [RowClick; 4],
+    row_clicks: [RowClick; MAX_DRAWER_ROWS],
+    icon_dscs: [LvImgDsc; MAX_DRAWER_ROWS],
+    initials: [[u8; 2]; MAX_DRAWER_ROWS],
     touch: [TouchHook; TOUCH_HOOKS],
-    status_buf: [u8; 64],
 }
 
 // --- Wp1Api implementation ---
@@ -365,12 +414,12 @@ extern "C" fn api_canvas_create(parent: Obj, x: i32, y: i32, w: u16, h: u16) -> 
             data: pixels as *const u8,
         };
         clean_pixels(&(*ch).dsc); // or the first frames show what the memory held before
-        stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, x, y);
-        stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
-            img,
-            &(*ch).dsc as *const LvImgDsc as *const c_void,
-        );
     }
+    stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, x, y);
+    stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
+        img,
+        unsafe { &(*ch).dsc as *const LvImgDsc as *const c_void },
+    );
     ch as Obj
 }
 
@@ -429,14 +478,14 @@ extern "C" fn api_canvas_destroy(canvas: Obj) {
         return;
     }
     let ch = canvas as *mut CanvasHandle;
-    unsafe {
-        let img = (*ch).img_obj;
-        if !img.is_null() {
-            stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(img);
-            (*ch).img_obj = null_mut();
-        }
-        let px = (*ch).pixels as *mut u8;
-        if !px.is_null() {
+    let img = unsafe { (*ch).img_obj };
+    if !img.is_null() {
+        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(img);
+        unsafe { (*ch).img_obj = null_mut() };
+    }
+    let px = unsafe { (*ch).pixels as *mut u8 };
+    if !px.is_null() {
+        unsafe {
             res_free(px);
             (*ch).pixels = null_mut();
         }
@@ -541,6 +590,18 @@ extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
     if buf.is_null() || cap == 0 {
         return -22;
     }
+    if let Some(hk) = sram_hooks() {
+        let avail = unsafe { core::ptr::read_volatile(&hk.inbox_len) } as usize;
+        if avail == 0 {
+            return 0;
+        }
+        let n = avail.min(cap as usize).min(api::MSG_IN_MAX as usize);
+        unsafe {
+            core::ptr::copy_nonoverlapping(hk.inbox.as_ptr(), buf, n);
+            core::ptr::write_volatile(&mut hk.inbox_len, 0);
+        }
+        return n as i32;
+    }
     let mut file: FsFile = [0; 0x2C];
     if fs_open(&mut file, MSG_IN_PATH, api::FS_O_READ) < 0 {
         return 0;
@@ -561,6 +622,14 @@ extern "C" fn api_msg_poll(buf: *mut u8, cap: u32) -> i32 {
 extern "C" fn api_msg_send(data: *const u8, len: u32) -> i32 {
     if data.is_null() || len == 0 || len > api::MSG_OUT_MAX {
         return -22;
+    }
+    if let Some(hk) = sram_hooks() {
+        let n = len as usize;
+        unsafe {
+            core::ptr::copy_nonoverlapping(data, hk.outbox.as_mut_ptr(), n);
+            core::ptr::write_volatile(&mut hk.outbox_len, n as u16);
+        }
+        return 0;
     }
     fs_unlink(MSG_OUT_PATH);
     let mut file: FsFile = [0; 0x2C];
@@ -857,10 +926,7 @@ unsafe fn delete_loader(ctx_slot: *mut *mut c_void) {
     if left {
         leave_mark();
     }
-    if !s.launcher_root.is_null() {
-        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
-        s.launcher_root = null_mut();
-    }
+    free_launcher_ui(s);
     api_set_hr_enabled(0);
 
     if s.font_open != 0 {
@@ -940,18 +1006,54 @@ fn scan_app_slots(s: &mut LoaderState) {
     }
 }
 
-fn build_launcher_ui(s: &mut LoaderState) {
+fn free_launcher_ui(s: &mut LoaderState) {
     if !s.launcher_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
         s.launcher_root = null_mut();
     }
+    if !s.icon_buf.is_null() {
+        unsafe { res_free(s.icon_buf) };
+        s.icon_buf = null_mut();
+    }
+}
+
+fn is_pinned_top(name: &[u8; 24]) -> bool {
+    let mut len = 0;
+    while len < name.len() && name[len] != 0 {
+        len += 1;
+    }
+    for needle in [b"vault".as_slice(), b"stealth".as_slice()] {
+        if len >= needle.len() {
+            for i in 0..=(len - needle.len()) {
+                let mut ok = true;
+                for j in 0..needle.len() {
+                    let mut c = name[i + j];
+                    if c >= b'A' && c <= b'Z' {
+                        c += 32;
+                    }
+                    if c != needle[j] {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn build_launcher_ui(s: &mut LoaderState) {
+    free_launcher_ui(s);
     let root = api_panel_create(
         s.scr,
         0,
         0,
         api::SCREEN_WIDTH as i32,
         api::SCREEN_HEIGHT as i32,
-        BG_DEEP,
+        BG_BLACK,
         0,
     );
     s.launcher_root = root;
@@ -959,96 +1061,153 @@ fn build_launcher_ui(s: &mut LoaderState) {
         return;
     }
 
-    let (title_txt, title_col): (&[u8], u16) = if s.app_guard_tripped != 0 {
-        (b"APP CRASH GUARD\0", GUARD_RED)
-    } else {
-        (b"WP1 LOADER RAM\0", ACCENT_CYAN)
-    };
-    api_label_create(root, 12, 22, 386, 44, title_txt.as_ptr(), title_col, api::TEXT_ALIGN_CENTER);
+    let clear_flags = stock!(api::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ());
 
-    // Live battery + slot count strip.
-    let mut bat = BatteryInfo { percent: 0, charging: 0, mv: 0 };
-    let _ = api_read_battery(&mut bat);
-    let mut count = 0u32;
-    for sl in &s.slots {
-        if sl.present {
-            count += 1;
+    // Match stock applist_view: no clutter header in normal mode (only show banner on Crash Guard).
+    let row_top: i32 = if s.app_guard_tripped != 0 {
+        let lbl = api_label_create(root, 78, 26, 254, 44, b"Safe Mode\0".as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
+        if !lbl.is_null() {
+            clear_flags(lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
+        84
+    } else {
+        64
+    };
+
+    // Build display order: pin Stealth Vault at the very top, then remaining custom apps 0..15,
+    // followed by the essential stock watch shortcuts (Settings, Exercise, Heart Rate, Timer, Alarm, Flashlight, Find Phone).
+    let mut order = [0usize; WP1_APP_SLOTS];
+    let mut custom_count = 0usize;
+    for pass in 0..2 {
+        for idx in 0..WP1_APP_SLOTS {
+            if !s.slots[idx].present {
+                continue;
+            }
+            let pinned = is_pinned_top(&s.slots[idx].name);
+            if (pass == 0 && pinned) || (pass == 1 && !pinned) {
+                order[custom_count] = idx;
+                custom_count += 1;
+            }
         }
     }
-    let mut bw = BufWriter::new(&mut s.status_buf);
-    bw.str(b"BAT ");
-    bw.uint(bat.percent as u32);
-    bw.str(b"% ");
-    bw.uint(bat.mv as u32);
-    bw.str(b"mV  APPS ");
-    bw.uint(count);
-    bw.finish();
-    api_label_create(
-        root,
-        20,
-        74,
-        370,
-        38,
-        s.status_buf.as_ptr(),
-        TEXT_MUTED,
-        api::TEXT_ALIGN_CENTER,
-    );
+    let total = custom_count + STOCK_SHORTCUTS.len();
+    if total > 0 {
+        let bytes = (total * ICON_BYTES) as u32;
+        s.icon_buf = res_alloc(bytes);
+    }
 
-    // Render up to 4 clickable installed app rows (each 362x64).
-    let mut shown = 0usize;
+    // One continuous stock-exact vertical scrollable list:
+    // 104x104 neutral circular pictogram icons centered at x=70, 120px row stride, labels at x=160.
+    let mut count = 0usize;
     let st_ptr = s as *mut LoaderState;
-    for idx in 0..WP1_APP_SLOTS {
-        if !s.slots[idx].present || shown >= 4 {
+
+    for pos in 0..total {
+        let (slot_u8, stock_view, name_slice, name_ptr): (u8, u16, &[u8], *const u8) =
+            if pos < custom_count {
+                let idx = order[pos];
+                (idx as u8, 0, &s.slots[idx].name, s.slots[idx].name.as_ptr())
+            } else {
+                let (label, vid) = STOCK_SHORTCUTS[pos - custom_count];
+                (0xFF, vid, label, label.as_ptr())
+            };
+        let shown = count;
+        count += 1;
+        s.row_clicks[shown] = RowClick {
+            loader: st_ptr,
+            slot: slot_u8,
+            _pad: 0,
+            stock_view,
+        };
+        let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
+        let y = row_top + (shown as i32) * 120;
+
+        let row = api_panel_create(root, 0, y, api::SCREEN_WIDTH as i32, 112, BG_BLACK, 0);
+        if row.is_null() {
             continue;
         }
-        s.row_clicks[shown] = RowClick { loader: st_ptr, slot: idx as u8 };
-        let rc_ptr = &mut s.row_clicks[shown] as *mut RowClick as Obj;
-        let y = 122 + (shown as i32) * 74;
-        api_button_create(
-            root,
-            24,
-            y,
-            362,
-            64,
-            s.slots[idx].name.as_ptr(),
-            CARD_PANEL,
-            TEXT_WHITE,
+        clear_flags(row, LV_OBJ_FLAG_SCROLLABLE);
+        stock!(api::LV_OBJ_ADD_FLAG, fn(Obj, u32) -> ())(row, LV_OBJ_FLAG_CLICKABLE);
+        stock!(api::LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(Obj), u32, Obj) -> ())(
+            row,
             on_app_row_click,
+            LV_EVENT_CLICKED,
             rc_ptr,
         );
-        shown += 1;
+
+        if !s.icon_buf.is_null() {
+            let slot_ptr = unsafe { s.icon_buf.add(shown * ICON_BYTES) };
+            let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
+            icons::render_app_icon(name_slice, px);
+            s.icon_dscs[shown] = LvImgDsc {
+                header: 4u32 | ((ICON_SZ as u32) << 10) | ((ICON_SZ as u32) << 21),
+                data_size: ICON_BYTES as u32,
+                data: slot_ptr as *const u8,
+            };
+            let img = stock!(api::LV_IMG_CREATE, fn(Obj) -> Obj)(row);
+            if !img.is_null() {
+                clear_flags(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                stock!(api::LV_OBJ_SET_POS, fn(Obj, i32, i32) -> ())(img, 18, 4);
+                stock!(api::LV_IMG_SET_SRC, fn(Obj, *const c_void) -> ())(
+                    img,
+                    &s.icon_dscs[shown] as *const LvImgDsc as *const c_void,
+                );
+            }
+        } else {
+            let mut ch = name_slice[0];
+            if ch >= b'a' && ch <= b'z' { ch -= 32; }
+            if ch < 0x21 || ch > 0x7E { ch = b'A'; }
+            s.initials[shown] = [ch, 0];
+            let badge = api_panel_create(row, 18, 4, ICON_SZ as i32, ICON_SZ as i32, ICON_BG, (ICON_SZ / 2) as u16);
+            if !badge.is_null() {
+                clear_flags(badge, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                let init_lbl = api_label_create(badge, 0, 0, ICON_SZ as i32, 38, s.initials[shown].as_ptr(), TEXT_WHITE, api::TEXT_ALIGN_CENTER);
+                if !init_lbl.is_null() {
+                    clear_flags(init_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+                    stock!(api::LV_OBJ_ALIGN, fn(Obj, u8, i32, i32) -> ())(init_lbl, LV_ALIGN_CENTER, 0, 0);
+                }
+            }
+        }
+
+        let name_lbl = api_label_create(
+            row,
+            160,
+            38,
+            236,
+            38,
+            name_ptr,
+            TEXT_WHITE,
+            api::TEXT_ALIGN_LEFT,
+        );
+        if !name_lbl.is_null() {
+            clear_flags(name_lbl, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
     }
 
-    if shown == 0 {
+    if !s.icon_buf.is_null() && count > 0 {
+        let total_bytes = (count * ICON_BYTES) as u32;
+        stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, total_bytes);
+        stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+    }
+
+    if count == 0 {
         api_label_create(
             root,
             24,
-            180,
+            210,
             362,
-            80,
-            b"NO APPS IN /NOR:/\nWP1A00..15.BIN\0".as_ptr(),
+            84,
+            b"No apps\0".as_ptr(),
             TEXT_MUTED,
             api::TEXT_ALIGN_CENTER,
         );
+    } else {
+        // Bottom scroll clearance spacer so the last row scrolls cleanly above the rounded bottom bezel.
+        let pad_y = row_top + (count as i32) * 120;
+        let spacer = api_panel_create(root, 0, pad_y, 10, 96, BG_BLACK, 0);
+        if !spacer.is_null() {
+            clear_flags(spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
     }
-
-    // Bottom quick motor buzz button so launcher hardware verification works even with 0 apps.
-    api_button_create(
-        root,
-        55,
-        420,
-        300,
-        60,
-        b"BUZZ MOTOR\0".as_ptr(),
-        BTN_AMBER,
-        TEXT_DARK,
-        on_launcher_buzz_click,
-        null_mut(),
-    );
-}
-
-extern "C" fn on_launcher_buzz_click(_event: Obj) {
-    let _ = api_motor_buzz(220, 0);
 }
 
 extern "C" fn on_app_row_click(event: Obj) {
@@ -1056,7 +1215,14 @@ extern "C" fn on_app_row_click(event: Obj) {
     if rc_ptr.is_null() {
         return;
     }
-    let (loader_ptr, slot) = unsafe { ((*rc_ptr).loader, (*rc_ptr).slot) };
+    let (loader_ptr, slot, stock_view) = unsafe { ((*rc_ptr).loader, (*rc_ptr).slot, (*rc_ptr).stock_view) };
+    if stock_view != 0 {
+        let _ = stock!(api::VIEW_STACK_PUSH_VIEW, fn(u16, *const c_void) -> i32)(
+            stock_view,
+            core::ptr::null(),
+        );
+        return;
+    }
     if loader_ptr.is_null() {
         return;
     }
@@ -1085,10 +1251,7 @@ unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8, needs_guard: bool) -> b
         return false;
     };
 
-    if !s.launcher_root.is_null() {
-        stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
-        s.launcher_root = null_mut();
-    }
+    free_launcher_ui(s);
 
     let app_root = api_panel_create(
         s.scr,
@@ -1096,7 +1259,7 @@ unsafe fn launch_app_slot(s: &mut LoaderState, slot: u8, needs_guard: bool) -> b
         0,
         api::SCREEN_WIDTH as i32,
         api::SCREEN_HEIGHT as i32,
-        BG_DEEP,
+        BG_BLACK,
         0,
     );
     s.app_root = app_root;
@@ -1207,8 +1370,13 @@ fn load_open_app(file: &mut FsFile) -> Result<(*mut u8, u32), ()> {
         unsafe { res_free(block) };
         return Err(());
     }
+    // Flush relocated executable code out of ATS3085C SPI1/PSRAM D-cache before branching to RAM.
     #[cfg(not(test))]
-    unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
+    {
+        stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(block, hdr.image_size);
+        stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+        unsafe { asm!("dsb sy", "isb sy", options(nostack)) };
+    }
     Ok((block, hdr.entry))
 }
 
@@ -1278,48 +1446,6 @@ fn fs_exists(path: &[u8]) -> bool {
         true
     } else {
         false
-    }
-}
-
-struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    pos: usize,
-}
-
-impl<'a> BufWriter<'a> {
-    fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-    fn byte(&mut self, b: u8) {
-        if self.pos + 1 < self.buf.len() {
-            self.buf[self.pos] = b;
-            self.pos += 1;
-        }
-    }
-    fn str(&mut self, s: &[u8]) {
-        for &b in s {
-            self.byte(b);
-        }
-    }
-    fn uint(&mut self, mut v: u32) {
-        let mut tmp = [0u8; 10];
-        let mut n = 0;
-        if v == 0 {
-            self.byte(b'0');
-            return;
-        }
-        while v > 0 && n < tmp.len() {
-            tmp[n] = b'0' + (v % 10) as u8;
-            v /= 10;
-            n += 1;
-        }
-        while n > 0 {
-            n -= 1;
-            self.byte(tmp[n]);
-        }
-    }
-    fn finish(&mut self) {
-        self.buf[self.pos] = 0;
     }
 }
 

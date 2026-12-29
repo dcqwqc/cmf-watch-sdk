@@ -1,0 +1,13 @@
+[package]
+name = "wp1-core"
+description = "Relocatable boot core (slot C / WP1CORE.BIN) for CMF Watch Pro 1 — boots and wakes into OpenForm Blank Canvas via W1HK"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dev-dependencies]
+wp2-core = { path = "../wp2-core" }
+
+[[bin]]
+name = "wp1-core"
+bench = false

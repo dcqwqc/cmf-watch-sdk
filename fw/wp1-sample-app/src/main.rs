@@ -18,12 +18,12 @@ const MSG_DELETE: u8 = 4;
 const TEXT_ALIGN_LEFT: u8 = 1;
 const TEXT_ALIGN_CENTER: u8 = 2;
 
-// Distinct standalone-app RGB565 palette (indigo bg + emerald header + magenta motor button).
-const BG_INDIGO: u16 = 0x1046;   // #100830
-const CARD_PLUM: u16 = 0x20CB;   // #201858
-const ACCENT_GOLD: u16 = 0xFEA0; // #FFD400
-const BTN_PINK: u16 = 0xE198;    // #E030C0
+// Strict monochrome RGB565 palette (pure OLED black, neutral greys, white).
+const BG_BLACK: u16 = 0x0000;
+const ROW_BG: u16 = 0x18C3;      // #181818 pure neutral dark grey
+const ACCENT: u16 = 0xFFFF;      // #FFFFFF pure white
 const TEXT_WHITE: u16 = 0xFFFF;
+const TEXT_MUTED: u16 = 0x738E;  // #737373 pure neutral mid-grey
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -132,18 +132,18 @@ unsafe fn on_layout(api: &Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
     s.api = api as *const Wp1Api;
     unsafe { *app_ctx = st as *mut c_void };
 
-    let bg = (api.panel_create)(root, 0, 0, api.width as i32, api.height as i32, BG_INDIGO, 0);
+    let bg = (api.panel_create)(root, 0, 0, api.width as i32, api.height as i32, BG_BLACK, 0);
     if bg.is_null() {
         return -12;
     }
 
-    (api.label_create)(bg, 12, 24, 386, 44, b"WP1 APP: LAB\0".as_ptr(), ACCENT_GOLD, TEXT_ALIGN_CENTER);
+    (api.label_create)(bg, 12, 20, 386, 44, b"Hardware Lab\0".as_ptr(), ACCENT, TEXT_ALIGN_CENTER);
 
-    let bat_card = (api.panel_create)(bg, 24, 84, 362, 74, CARD_PLUM, 18);
-    s.bat_label = (api.label_create)(bat_card, 16, 16, 330, 44, b"BAT ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_CENTER);
+    let bat_card = (api.panel_create)(bg, 24, 80, 362, 74, ROW_BG, 24);
+    s.bat_label = (api.label_create)(bat_card, 16, 18, 330, 42, b"Battery ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_CENTER);
 
-    let sens_card = (api.panel_create)(bg, 24, 170, 362, 166, CARD_PLUM, 18);
-    s.sensor_label = (api.label_create)(sens_card, 16, 12, 330, 142, b"SENSORS ...\0".as_ptr(), TEXT_WHITE, TEXT_ALIGN_LEFT);
+    let sens_card = (api.panel_create)(bg, 24, 166, 362, 168, ROW_BG, 24);
+    s.sensor_label = (api.label_create)(sens_card, 20, 14, 322, 142, b"Sensors ...\0".as_ptr(), TEXT_MUTED, TEXT_ALIGN_LEFT);
 
     // Direct RGB565 per-pixel custom canvas bar (zero firmware addresses; ABI 1.2).
     if api.abi_minor >= 2 {
@@ -151,10 +151,17 @@ unsafe fn on_layout(api: &Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         s.canvas = cv;
         let px = (api.canvas_pixels)(cv);
         if !px.is_null() {
-            const EMERALD_565: u16 = 0x2F4C; // crisp custom pixel graphic green (#28E860)
             for y in 0..CANVAS_H {
                 for x in 0..CANVAS_W {
-                    unsafe { *px.add(y * CANVAS_W + x) = EMERALD_565 };
+                    let on_bar = y >= 10 && y < 26 && x >= 12 && x < CANVAS_W - 12;
+                    let col = if on_bar && x < (CANVAS_W * 2) / 3 {
+                        ACCENT
+                    } else if on_bar {
+                        0x4229
+                    } else {
+                        ROW_BG
+                    };
+                    unsafe { *px.add(y * CANVAS_W + x) = col };
                 }
             }
             (api.canvas_flush)(cv);
@@ -167,9 +174,9 @@ unsafe fn on_layout(api: &Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
         396,
         320,
         66,
-        b"APP BUZZ\0".as_ptr(),
-        BTN_PINK,
-        TEXT_WHITE,
+        b"Test Haptics\0".as_ptr(),
+        ACCENT,
+        BG_BLACK,
         on_buzz_tap,
         st as Obj,
     );

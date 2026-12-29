@@ -75,12 +75,17 @@ def _wp1_address() -> str:
 
 
 def _wp1_key() -> bytes:
-    """K1 of the pairing, from the gitignored state file (cmf-watch-utils' `tools/extract_k1.sh`). Never printed."""
-    for root in (paths.ROOT, paths.ROOT.parent / "cmf-watch-utils"):
-        state = root / "tools/.watch_state.json"
+    """K1 of the pairing, from gitignored state or ~/.config/{openform,wp2apps}/wp1-k1.json. Never printed."""
+    candidates = (
+        paths.ROOT / "tools/.watch_state.json",
+        paths.ROOT.parent / "cmf-watch-utils/tools/.watch_state.json",
+        Path("~/.config/openform/wp1-k1.json").expanduser(),
+        Path("~/.config/wp2apps/wp1-k1.json").expanduser(),
+    )
+    for state in candidates:
         if state.is_file():
             return bytes.fromhex(json.loads(state.read_text())["authkey"])
-    raise ValueError("no tools/.watch_state.json with the pairing's K1: the watch would hang up after 17 s")
+    raise ValueError("no WP1 K1 found in tools/.watch_state.json or ~/.config/{openform,wp2apps}/wp1-k1.json")
 
 
 def _wp1_stock_ota_path(override: Path | None = None) -> Path:
@@ -678,14 +683,14 @@ def parser():
             sub.add_argument("--version-code", type=lambda v: int(v, 0), default=0x100FF)
         else:
             where = sub.add_mutually_exclusive_group()
-            where.add_argument("--address", help=f"BLE MAC/UUID of the WP1 running wp1-stub v3 (default: {WP1_ADDRESS_FILE})")
+            where.add_argument("--address", help=f"BLE MAC/UUID of the WP1 running wp1-stub v4 (default: {WP1_ADDRESS_FILE})")
             where.add_argument("--bridge", type=_host_port, metavar="HOST:PORT",
                                help="reach the watch through the phone's Watch Bridge app (usually an SSH forward)")
         if name == "push":
             sub.add_argument("package", type=Path)
-            sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
+            sub.add_argument("--slot", required=True, help="0..15 for app, L for loader, or C for boot core")
         if name == "delete":
-            sub.add_argument("--slot", required=True, help="0..15 for app or L for loader")
+            sub.add_argument("--slot", required=True, help="0..15 for app, L for loader, or C for boot core")
         if name == "motor":
             sub.add_argument("--strength", type=int, default=220)
             sub.add_argument("--pattern", type=int, default=0)
@@ -716,7 +721,7 @@ def cmd_wp1_ble(args):
     if args.bridge:
         transport = blegatt.gatt_over_bridge(*args.bridge)
     else:
-        transport = blegatt.gatt_over_ble(args.address or _wp1_address(), name="CMF Watch Pro")
+        transport = blegatt.gatt_over_ble(args.address or _wp1_address(), name="Watch Pro")
 
     async def run():
         async with transport as gatt:
@@ -724,6 +729,9 @@ def cmd_wp1_ble(args):
             await client.attach()
             if args.action == "info":
                 info = await client.info()
+                if info.auth_required:
+                    await client.authenticate(_wp1_key())
+                    info = await client.info()
                 print(json.dumps({
                     "abi": f"{info.abi_major}.{info.abi_minor}",
                     "battery_percent": info.battery_percent,
@@ -731,42 +739,47 @@ def cmd_wp1_ble(args):
                     "battery_mv": info.battery_mv,
                     "hr_enabled": info.hr_enabled,
                     "loader_present": info.loader_present,
+                    "core_present": info.core_present,
+                    "auth_required": info.auth_required,
+                    "safe_mode": info.safe_mode,
                     "slot_mask": f"{info.slot_mask:#06x}",
                     "installed_slots": info.installed_slots,
                     "accel_xyz": [round(v, 3) for v in info.accel_xyz],
                     "hr_bpm": info.hr_bpm,
                     "hr_valid": info.hr_valid,
                 }, indent=2))
-            elif args.action == "push":
-                slot = wp1.SLOT_LOADER if args.slot == "L" else int(args.slot)
-                await client.authenticate(_wp1_key())  # or the watch hangs up in the middle of a larger package
-                await client.push(slot, args.package.read_bytes())
-                print(f"pushed {args.package.name} to slot {args.slot}")
-            elif args.action == "delete":
-                slot = wp1.SLOT_LOADER if args.slot == "L" else int(args.slot)
-                await client.delete(slot)
-                print(f"deleted slot {args.slot}")
-            elif args.action == "clear-guards":
-                await client.clear_guards()
-                print("cleared WP1 Crash Guard flags")
-            elif args.action == "motor":
-                await client.motor(args.strength, args.pattern)
-                print(f"motor buzz strength={args.strength} pattern={args.pattern}")
-            elif args.action == "open":
-                await client.open_apps()
-                print("opened WP1 Custom Apps view (0x00F0)")
-            elif args.action == "send-msg":
-                await client.send_msg(args.text)
-                print("sent WP1 mailbox message")
-            elif args.action == "poll-msg":
-                data = await client.poll_msg()
-                print(json.dumps({"bytes": len(data), "text": data.decode("utf-8", "replace")}))
-            elif args.action == "clear-msg":
-                await client.clear_msg()
-                print("cleared WP1 mailboxes")
-            elif args.action == "canvas":
-                await client.authenticate(_wp1_key())
-                await wp1_canvas.run(client, demo=args.demo, seconds=args.seconds)
+            else:
+                info = await client.info()
+                if info.auth_required or args.action in ("push", "canvas"):
+                    await client.authenticate(_wp1_key())
+                if args.action == "push":
+                    slot = wp1.SLOT_LOADER if args.slot == "L" else (wp1.SLOT_CORE if args.slot == "C" else int(args.slot))
+                    await client.push(slot, args.package.read_bytes())
+                    print(f"pushed {args.package.name} to slot {args.slot}")
+                elif args.action == "delete":
+                    slot = wp1.SLOT_LOADER if args.slot == "L" else (wp1.SLOT_CORE if args.slot == "C" else int(args.slot))
+                    await client.delete(slot)
+                    print(f"deleted slot {args.slot}")
+                elif args.action == "clear-guards":
+                    await client.clear_guards()
+                    print("cleared WP1 Crash Guard flags")
+                elif args.action == "motor":
+                    await client.motor(args.strength, args.pattern)
+                    print(f"motor buzz strength={args.strength} pattern={args.pattern}")
+                elif args.action == "open":
+                    await client.open_apps()
+                    print("opened WP1 Custom Apps view (0x00F0)")
+                elif args.action == "send-msg":
+                    await client.send_msg(args.text)
+                    print("sent WP1 mailbox message")
+                elif args.action == "poll-msg":
+                    data = await client.poll_msg()
+                    print(json.dumps({"bytes": len(data), "text": data.decode("utf-8", "replace")}))
+                elif args.action == "clear-msg":
+                    await client.clear_msg()
+                    print("cleared WP1 mailboxes")
+                elif args.action == "canvas":
+                    await wp1_canvas.run(client, demo=args.demo, seconds=args.seconds)
     asyncio.run(run())
 
 

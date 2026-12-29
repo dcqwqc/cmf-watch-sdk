@@ -17,8 +17,19 @@ use openform_cards::{tokens, HEIGHT, MAILBOX, WIDTH};
 const TICK_MS: u32 = 100;
 const POLL_TICKS: u8 = 3;
 const PROBE_TICKS: u8 = 20;
+const DEMCR: *mut u32 = 0xE000_EDFC as *mut u32;
+const DWT_CTRL: *mut u32 = 0xE000_1000 as *mut u32;
 const DWT_CYCCNT: *const u32 = 0xE000_1004 as *const u32;
 const SYST_CVR: *const u32 = 0xE000_E018 as *const u32;
+
+fn enable_cycle_counter() {
+    unsafe {
+        let demcr = core::ptr::read_volatile(DEMCR);
+        core::ptr::write_volatile(DEMCR, demcr | (1 << 24));
+        let ctrl = core::ptr::read_volatile(DWT_CTRL);
+        core::ptr::write_volatile(DWT_CTRL, ctrl | 1);
+    }
+}
 
 struct App {
     api: &'static Wp1Api,
@@ -110,6 +121,7 @@ pub extern "C" fn app_main(
 }
 
 fn layout(api: &'static Wp1Api, root: Obj, app_ctx: *mut *mut c_void) -> i32 {
+    enable_cycle_counter();
     let raw = (api.alloc)(size_of::<App>() as u32) as *mut App;
     if raw.is_null() {
         return -12;

@@ -172,23 +172,50 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
         self.assertEqual(patched[0x200:fw.WP1_STUB_OFFSET], stock[0x200:fw.WP1_STUB_OFFSET])
         self.assertEqual(patched[fw.WP1_STUB_OFFSET:fw.WP1_STUB_OFFSET + len(stub)], stub)
 
-        # Outside ACTH header and cave, ONLY applist_view.proc, test_longview slot, and WP1_BLE_CALL differ.
-        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        # Outside ACTH header and cave, ONLY the allowlisted hook sites may differ.
+        stub_ver = struct.unpack_from("<I", stub, 4)[0]
         lv_off = fw.WP1_TEST_LONGVIEW_REC - fw.APP_VBASE
         ble_off = fw.WP1_BLE_CALL - fw.APP_VBASE
         allowed = (
-            set(range(applist_proc_off, applist_proc_off + 4))
-            | set(range(lv_off, lv_off + fw.VIEW_RECORD.size))
+            set(range(lv_off, lv_off + fw.VIEW_RECORD.size))
             | set(range(ble_off, ble_off + 4))
         )
+        if stub_ver >= 4:
+            for rec_va, _ in fw.WP1_SURFACE_VIEWS:
+                off = (rec_va - fw.APP_VBASE) + 4
+                allowed.update(range(off, off + 4))
+            for va in (fw.WP1_BOOT_CALL, fw.WP1_MSG_CALL, fw.WP1_KEY_CALL, fw.WP1_KEY_CB_LIT, fw.WP1_KEY_WL_SLOT):
+                off = va - fw.APP_VBASE
+                allowed.update(range(off, off + 4))
+            for va in (fw.WP1_AT_GETSECRET_BR, fw.WP1_AT_SETSECRET_BR):
+                off = va - fw.APP_VBASE
+                allowed.update(range(off, off + 2))
+        else:
+            applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+            allowed.update(range(applist_proc_off, applist_proc_off + 4))
+
         unexpected = [
             off for off in range(fw.WP1_STUB_OFFSET + fw.WP1_STUB_MAX, len(stock))
             if patched[off] != stock[off] and off not in allowed
         ]
         self.assertEqual(unexpected, [])
 
-        unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
-        self.assertEqual(struct.unpack_from("<I", patched, applist_proc_off)[0], unpacked[10])
+        applist_proc_off = (fw.WP1_APPLIST_VIEW_REC - fw.APP_VBASE) + 4
+        if stub_ver >= 4:
+            unpacked = fw.WP1_STUB_HEADER_V4.unpack_from(stub)
+            self.assertEqual(unpacked[15], fw.WP1_HOOKS_SRAM_ADDR)
+            for rec_va, _ in fw.WP1_SURFACE_VIEWS:
+                self.assertEqual(struct.unpack_from("<I", patched, (rec_va - fw.APP_VBASE) + 4)[0], unpacked[10])
+            self.assertEqual(patched[fw.WP1_BOOT_CALL - fw.APP_VBASE:fw.WP1_BOOT_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_BOOT_CALL, unpacked[13] & ~1))
+            self.assertEqual(patched[fw.WP1_MSG_CALL - fw.APP_VBASE:fw.WP1_MSG_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_MSG_CALL, unpacked[16] & ~1))
+            self.assertEqual(patched[fw.WP1_KEY_CALL - fw.APP_VBASE:fw.WP1_KEY_CALL - fw.APP_VBASE + 4], fw.thumb_bl(fw.WP1_KEY_CALL, unpacked[14] & ~1))
+            self.assertEqual(struct.unpack_from("<I", patched, fw.WP1_KEY_CB_LIT - fw.APP_VBASE)[0], unpacked[14])
+            self.assertEqual(patched[fw.WP1_KEY_WL_SLOT - fw.APP_VBASE:fw.WP1_KEY_WL_SLOT - fw.APP_VBASE + 4], fw.WP1_NEW_KEY_WL_PAIR)
+            self.assertEqual(patched[fw.WP1_AT_GETSECRET_BR - fw.APP_VBASE:fw.WP1_AT_GETSECRET_BR - fw.APP_VBASE + 2], fw.WP1_THUMB_NOP)
+            self.assertEqual(patched[fw.WP1_AT_SETSECRET_BR - fw.APP_VBASE:fw.WP1_AT_SETSECRET_BR - fw.APP_VBASE + 2], fw.WP1_THUMB_NOP)
+        else:
+            unpacked = fw.WP1_STUB_HEADER_V3.unpack_from(stub)
+            self.assertEqual(struct.unpack_from("<I", patched, applist_proc_off)[0], unpacked[10])
         self.assertEqual(patched[ble_off:ble_off + 4], fw.thumb_bl(fw.WP1_BLE_CALL, unpacked[11] & ~1))
 
         # ui_view_create boundary literals and neighbor literals remain identical to stock.
@@ -214,22 +241,28 @@ class Wp1FirmwarePatchTest(unittest.TestCase):
         fields = struct.unpack_from("<4sHHHH27I", loader, at)
         magic, abi_major, abi_minor, width, height, *fn_ptrs = fields
         self.assertEqual(magic, b"WP1L")
-        self.assertEqual((abi_major, abi_minor), (1, 4))
+        self.assertEqual((abi_major, abi_minor), (1, 5))
         self.assertEqual((width, height), (fw.WP1_SCREEN_W, fw.WP1_SCREEN_H))
         for fn_ptr in fn_ptrs:
             self.assertEqual(fn_ptr & 1, 1)
             self.assertLess(fn_ptr & ~1, len(loader))
 
         lpkg = package.parse(pkg_path.read_bytes())
-        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 4, 0))
+        self.assertEqual((lpkg.kind, lpkg.model, lpkg.abi_minor, lpkg.entry), (package.KIND_LOADER, "wp1", 5, 0))
         self.assertEqual(lpkg.image, loader)
         self.assertGreater(len(lpkg.relocs), 0)
 
         app_img = app_bin_path.read_bytes()
         apkg = package.parse(app_pkg_path.read_bytes())
-        self.assertEqual((apkg.kind, apkg.name, apkg.abi_minor, apkg.entry), (package.KIND_APP, "WP1 Hardware Lab", 2, 0))
+        self.assertEqual((apkg.kind, apkg.name, apkg.abi_minor, apkg.entry), (package.KIND_APP, "Hardware Lab", 2, 0))
         self.assertEqual(apkg.image, app_img)
         self.assertGreater(len(apkg.relocs), 0)
+
+        arcade_pkg_path = ROOT / "target/wp1/openform-arcade.wp2app"
+        if arcade_pkg_path.is_file():
+            ark = package.parse(arcade_pkg_path.read_bytes())
+            self.assertEqual((ark.kind, ark.name, ark.abi_minor, ark.entry), (package.KIND_APP, "Circle Pong", 4, 0))
+            self.assertGreater(len(ark.relocs), 0)
 
 
 if __name__ == "__main__":

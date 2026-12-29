@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.cargo/bin:$PATH"
 OBJCOPY="$(command -v llvm-objcopy || command -v arm-none-eabi-objcopy)"
 PYTHON="$ROOT/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON=python3
 mkdir -p "$ROOT/target/wp1"
-(cd "$ROOT/fw" && cargo build --quiet --locked --release -j3 -p wp1-loader -p openform-cards)
-for NAME in wp1-loader openform-cards; do
+(cd "$ROOT/fw" && cargo build --quiet --release -j3 -p wp1-core -p wp1-loader -p openform-cards)
+for NAME in wp1-core wp1-loader openform-cards; do
   "$OBJCOPY" -O binary --set-section-flags .data=alloc,load,contents \
     "$ROOT/fw/target/thumbv7em-none-eabi/release/$NAME" "$ROOT/target/wp1/$NAME.bin"
 done
@@ -18,13 +19,18 @@ from wp2apps import package
 
 app_version = int(re.search(r"APP_VERSION: u16 = (\d+)", Path("fw/openform-cards/src/profile.rs").read_text())[1])
 for crate, out, name, kind, model, version, minor in (
+    ("wp1-core", "wp1-core", "wp1-core", package.KIND_LOADER, "wp1", 1, 5),
     ("wp1-loader", "wp1-loader", "wp1-loader", package.KIND_LOADER, "wp1", 2, 5),
     ("openform-cards", "openform", "OpenForm", package.KIND_APP, "wp2", app_version, 4),
 ):
     elf = Path(f"fw/target/thumbv7em-none-eabi/release/{crate}").read_bytes()
     image = Path(f"target/wp1/{crate}.bin").read_bytes()
-    packed = package.pack(image, name=name, version=version, entry=package.check_elf(image, elf), kind=kind,
-                          relocs=package.relocations(elf), abi_minor=minor, model=model)
+    if crate == "wp1-core":
+        entry, relocs = 0, ()
+    else:
+        entry, relocs = package.check_elf(image, elf), package.relocations(elf)
+    packed = package.pack(image, name=name, version=version, entry=entry, kind=kind,
+                          relocs=relocs, abi_minor=minor, model=model)
     if len(packed) > package.APP_SIZE:
         raise SystemExit(f"{out}: {len(packed)} bytes do not fit {package.APP_SIZE}")
     Path(f"target/wp1/{out}.wp2app").write_bytes(packed)

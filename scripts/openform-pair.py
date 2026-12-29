@@ -94,7 +94,7 @@ async def main() -> None:
     if args.action == "pair" and not args.bridge:
         ap.error("pairing by scanning needs the phone: --bridge HOST:PORT")
     transport = (blegatt.gatt_over_bridge(*args.bridge) if args.bridge
-                 else blegatt.gatt_over_ble(cli._wp1_address(), name="CMF Watch Pro"))
+                 else blegatt.gatt_over_ble(cli._wp1_address(), name="Watch Pro"))
     async with transport as gatt:
         client = wp1.Wp1BleClient(gatt)
         await client.attach()

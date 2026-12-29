@@ -1,0 +1,6 @@
+[package]
+name = "openform-arcade-core"
+description = "Hardware-agnostic no_std arcade engine (Circle Pong, Hex Pulse, Watch Bash) portable across Openform surfaces and CMF Watch Pro 1"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
