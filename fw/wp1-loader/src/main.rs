@@ -98,6 +98,31 @@ const MAX_DRAWER_ROWS: usize = WP1_APP_SLOTS + STOCK_SHORTCUTS.len();
 /// Shared SRAM hook & zero-flash-wear BLE mailbox table exposed by `wp1-stub` v4 at `0x183F0C40`.
 #[cfg(not(test))]
 const W1HK_MAGIC: u32 = 0x4B48_3157;
+const CORE_CACHE_MAGIC: u32 = 0x434F_5245;
+#[cfg(not(test))]
+const CORE_CACHE_ADDR: u32 = 0x187F_FE20;
+
+#[repr(C)]
+struct CoreCache {
+    magic: u32,
+    icon_buf: *mut u8,
+    total_rows: u16,
+    custom_count: u16,
+}
+
+#[cfg(not(test))]
+fn core_cache() -> Option<&'static mut CoreCache> {
+    if sram_hooks().is_some() {
+        Some(unsafe { &mut *(CORE_CACHE_ADDR as *mut CoreCache) })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn core_cache() -> Option<&'static mut CoreCache> {
+    None
+}
 
 #[repr(C)]
 struct Wp1HooksSram {
@@ -1033,16 +1058,24 @@ fn free_launcher_ui(s: &mut LoaderState) {
         api_timer_del(s.icon_timer);
         s.icon_timer = null_mut();
     }
-    s.icon_done = 0;
-    s.icon_total = 0;
     if !s.launcher_root.is_null() {
         stock!(api::LV_OBJ_DEL, fn(Obj) -> ())(s.launcher_root);
         s.launcher_root = null_mut();
     }
     if !s.icon_buf.is_null() {
-        unsafe { res_free(s.icon_buf) };
+        // Keep the rendered icon atlas resident in PSRAM while CoreCache is valid (and all icons finished)
+        // so subsequent app-drawer opens reuse it with 0 allocs, 0 SDF math, and 0 D-cache flushes.
+        let keep_cached = s.icon_done >= s.icon_total
+            && core_cache().is_some_and(|cc| {
+                cc.magic == CORE_CACHE_MAGIC && cc.icon_buf == s.icon_buf
+            });
+        if !keep_cached {
+            unsafe { res_free(s.icon_buf) };
+        }
         s.icon_buf = null_mut();
     }
+    s.icon_done = 0;
+    s.icon_total = 0;
 }
 
 fn is_pinned_top(name: &[u8; 24]) -> bool {
@@ -1127,26 +1160,44 @@ fn build_launcher_ui(s: &mut LoaderState) {
     s.icon_total = total as u8;
     s.icon_done = 0;
 
+    let mut cache_hit = false;
     if total > 0 {
-        let bytes = (total * ICON_BYTES) as u32;
-        s.icon_buf = res_alloc(bytes);
-        if !s.icon_buf.is_null() {
-            // Render the anti-aliased 104x104 circular backdrop ONCE into slot 0, then ROM-memcpy
-            // to slots 1..total-1. Only the first 5 visible icons draw glyphs before first paint;
-            // off-screen rows fill progressively in 25ms batches so the drawer opens instantly.
-            let first = unsafe { core::slice::from_raw_parts_mut(s.icon_buf as *mut u16, ICON_SZ * ICON_SZ) };
-            icons::fill_circle_backdrop(first);
-            for i in 1..total {
-                let dst = unsafe { s.icon_buf.add(i * ICON_BYTES) };
-                #[cfg(not(test))]
-                stock!(0x1013_271Bu32, fn(*mut u8, *const u8, usize) -> *mut u8)(
-                    dst,
-                    s.icon_buf as *const u8,
-                    ICON_BYTES,
-                );
-                #[cfg(test)]
-                unsafe {
-                    core::ptr::copy_nonoverlapping(s.icon_buf as *const u8, dst, ICON_BYTES);
+        if let Some(cc) = core_cache() {
+            if cc.magic == CORE_CACHE_MAGIC
+                && !cc.icon_buf.is_null()
+                && cc.total_rows == total as u16
+                && cc.custom_count == custom_count as u16
+            {
+                s.icon_buf = cc.icon_buf;
+                s.icon_done = total as u8;
+                cache_hit = true;
+            } else if !cc.icon_buf.is_null() {
+                unsafe { res_free(cc.icon_buf) };
+                cc.magic = 0;
+                cc.icon_buf = null_mut();
+            }
+        }
+        if !cache_hit {
+            let bytes = (total * ICON_BYTES) as u32;
+            s.icon_buf = res_alloc(bytes);
+            if !s.icon_buf.is_null() {
+                // Render the anti-aliased 104x104 circular backdrop ONCE into slot 0, then ROM-memcpy
+                // to slots 1..total-1. Only the first 5 visible icons draw glyphs before first paint;
+                // off-screen rows fill progressively in 25ms batches so the drawer opens instantly.
+                let first = unsafe { core::slice::from_raw_parts_mut(s.icon_buf as *mut u16, ICON_SZ * ICON_SZ) };
+                icons::fill_circle_backdrop(first);
+                for i in 1..total {
+                    let dst = unsafe { s.icon_buf.add(i * ICON_BYTES) };
+                    #[cfg(not(test))]
+                    stock!(0x1013_271Bu32, fn(*mut u8, *const u8, usize) -> *mut u8)(
+                        dst,
+                        s.icon_buf as *const u8,
+                        ICON_BYTES,
+                    );
+                    #[cfg(test)]
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(s.icon_buf as *const u8, dst, ICON_BYTES);
+                    }
                 }
             }
         }
@@ -1192,7 +1243,7 @@ fn build_launcher_ui(s: &mut LoaderState) {
 
         if !s.icon_buf.is_null() {
             let slot_ptr = unsafe { s.icon_buf.add(shown * ICON_BYTES) };
-            if shown < INITIAL_VISIBLE_ICONS {
+            if !cache_hit && shown < INITIAL_VISIBLE_ICONS {
                 let px = unsafe { core::slice::from_raw_parts_mut(slot_ptr as *mut u16, ICON_SZ * ICON_SZ) };
                 icons::draw_app_glyph(name_slice, px);
                 s.icon_done = (shown + 1) as u8;
@@ -1243,14 +1294,21 @@ fn build_launcher_ui(s: &mut LoaderState) {
     }
 
     if !s.icon_buf.is_null() && count > 0 {
-        let initial = (s.icon_done as usize).min(count);
-        if initial > 0 {
-            let bytes = (initial * ICON_BYTES) as u32;
-            stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, bytes);
-            stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
-        }
-        if initial < count {
-            s.icon_timer = api_timer_create(on_icon_batch, 25, st_ptr as Obj);
+        if !cache_hit {
+            let initial = (s.icon_done as usize).min(count);
+            if initial > 0 {
+                let bytes = (initial * ICON_BYTES) as u32;
+                stock!(api::MEM_DCACHE_CLEAN, fn(*const u8, u32) -> ())(s.icon_buf as *const u8, bytes);
+                stock!(api::MEM_DCACHE_SYNC, fn() -> ())();
+            }
+            if initial < count {
+                s.icon_timer = api_timer_create(on_icon_batch, 25, st_ptr as Obj);
+            } else if let Some(cc) = core_cache() {
+                cc.icon_buf = s.icon_buf;
+                cc.total_rows = count as u16;
+                cc.custom_count = custom_count as u16;
+                cc.magic = CORE_CACHE_MAGIC;
+            }
         }
     }
 
@@ -1309,6 +1367,12 @@ extern "C" fn on_icon_batch(timer: Obj) {
     if s.icon_done >= s.icon_total {
         s.icon_timer = null_mut();
         api_timer_del(timer);
+        if let Some(cc) = core_cache() {
+            cc.icon_buf = s.icon_buf;
+            cc.total_rows = s.icon_total as u16;
+            cc.custom_count = s.icon_custom_count as u16;
+            cc.magic = CORE_CACHE_MAGIC;
+        }
         stock!(api::LV_OBJ_INVALIDATE, fn(Obj) -> ())(s.launcher_root);
     }
 }

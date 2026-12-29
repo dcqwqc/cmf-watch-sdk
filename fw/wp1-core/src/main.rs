@@ -34,6 +34,7 @@ type FsFile = [u8; 0x2C];
 type ViewProc = extern "C" fn(u16, u8, *mut u8) -> i32;
 
 const W1HK_MAGIC: u32 = 0x4B48_3157; // "W1HK"
+#[cfg(test)]
 const CORE_CACHE_MAGIC: u32 = 0x434F_5245; // "CORE"
 #[cfg(not(test))]
 const CORE_RESIDENT_BASE: u32 = 0x187F_F000;
@@ -107,6 +108,16 @@ struct CoreState {
     settle_timer_fn: u32,
 }
 
+/// Persistent PSRAM cache header at `0x187F_FE20` (`CORE_CACHE_ADDR`, 12 bytes).
+/// Invalidated automatically by `wp1-core` on `CMD_PUSH` (`0x90A1`) or `CMD_DELETE` (`0x90A2`).
+#[repr(C)]
+pub struct CoreCache {
+    pub magic: u32,      // CORE_CACHE_MAGIC ("CORE") when valid
+    pub icon_buf: *mut u8,
+    pub total_rows: u16,
+    pub custom_count: u16,
+}
+
 macro_rules! stock {
     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
         unsafe { transmute::<usize, extern "C" fn($($t),*) -> $r>(stock_address($addr)) }
@@ -123,8 +134,13 @@ fn core_state() -> &'static mut CoreState {
     unsafe { &mut *(CORE_STATE_ADDR as *mut CoreState) }
 }
 
+#[cfg(not(test))]
+fn core_cache() -> &'static mut CoreCache {
+    unsafe { &mut *(CORE_CACHE_ADDR as *mut CoreCache) }
+}
+
 #[cfg(test)]
-use tests::{core_state, stock_address};
+use tests::{core_cache, core_state, stock_address};
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".entry")]
@@ -140,6 +156,13 @@ pub extern "C" fn core_main(hk: *mut Wp1Hooks) -> i32 {
     let st = core_state();
     st.boot_armed = 0;
     st.last_boot_ms = 0;
+
+    // Reset persistent drawer cache header on boot (RES heap was reset).
+    let cc = core_cache();
+    cc.magic = 0;
+    cc.icon_buf = core::ptr::null_mut();
+    cc.total_rows = 0;
+    cc.custom_count = 0;
 
     #[cfg(not(test))]
     {
@@ -268,6 +291,11 @@ extern "C" fn core_on_ble(
     out: *mut u8,
     out_cap: u32,
 ) -> i32 {
+    if cmd_id == CMD_PUSH || cmd_id == CMD_DELETE {
+        // Invalidate drawer icon/slot cache on any slot install or delete, then pass through.
+        core_cache().magic = 0;
+        return 0;
+    }
     if cmd_id != CMD_MSG || payload.is_null() || len != 2 || out.is_null() || out_cap < 32 {
         return 0;
     }
@@ -454,9 +482,19 @@ mod tests {
         boot_timer_fn: 0,
         settle_timer_fn: 0,
     };
+    static mut TEST_CACHE: CoreCache = CoreCache {
+        magic: 0,
+        icon_buf: core::ptr::null_mut(),
+        total_rows: 0,
+        custom_count: 0,
+    };
 
     pub fn core_state() -> &'static mut CoreState {
         unsafe { &mut *core::ptr::addr_of_mut!(TEST_STATE) }
+    }
+
+    pub fn core_cache() -> &'static mut CoreCache {
+        unsafe { &mut *core::ptr::addr_of_mut!(TEST_CACHE) }
     }
 
     fn world<T>(f: impl FnOnce(&mut World) -> T) -> T {
@@ -626,7 +664,8 @@ mod tests {
         assert_eq!(out[0], 0);
         assert_eq!(out[1], 1);
         assert_eq!(&out[8..16], b"OpenForm");
-        // All normal commands MUST return 0 (pass through to wp1-stub default handler).
+        // All normal commands MUST return 0 (pass through to wp1-stub default handler),
+        // and CMD_PUSH / CMD_DELETE invalidate CoreCache.
         for (cmd, p) in [
             (0x90A1u16, [0u8, 0].as_slice()),
             (0x90A2u16, [0u8].as_slice()),
@@ -636,7 +675,13 @@ mod tests {
             (0x90A5u16, [0x02u8].as_slice()),
             (0x90A5u16, [0x03u8].as_slice()),
         ] {
+            if cmd == CMD_PUSH || cmd == CMD_DELETE {
+                core_cache().magic = CORE_CACHE_MAGIC;
+            }
             assert_eq!(on_ble(cmd, p.as_ptr(), p.len() as u32, out.as_mut_ptr(), 32), 0);
+            if cmd == CMD_PUSH || cmd == CMD_DELETE {
+                assert_eq!(core_cache().magic, 0);
+            }
         }
 
         assert_eq!(hk.on_view.unwrap()(CLOCK_VIEW_ID, MSG_VIEW_LAYOUT, core::ptr::null_mut()), -1);
